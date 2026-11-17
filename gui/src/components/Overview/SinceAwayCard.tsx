@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react'
-import type { HistoryResponse } from '@shared/overview/types'
+import type { HistoryResponse, OverviewSession } from '@shared/overview/types'
 import { Card, EmptyState } from './Card'
 import { EventsLog } from './EventsLog'
 import { formatDuration, formatMinute, formatTimeOfDay } from './format'
@@ -17,22 +17,32 @@ interface SinceAwayCardProps {
   awayFrom: number | null
   onClearMarker: () => void
   onOpenAgent: (agentId: string, trigger: HTMLElement) => void
+  /** Current agents, used to show the exit code of a failed one. */
+  sessions?: OverviewSession[]
 }
 
 interface Figure {
   key: AwayKey
   label: string
   count: number
-  /** Appended to the label, for example the total wait. */
-  detail?: string
+  /** Muted line under the count, for example the agent names or the total wait. */
+  sub: string
   entries: AwayEntry[]
+}
+
+/** `a, b, +1`: up to two names and how many more. */
+function namesLine(entries: AwayEntry[]): string {
+  if (entries.length === 0) return 'none'
+  const names = entries.slice(0, 2).map((e) => e.name)
+  const more = entries.length - names.length
+  return more > 0 ? `${names.join(', ')}, +${more}` : names.join(', ')
 }
 
 /**
  * What happened since the user last looked: finished, failed, answered waits and new agents,
  * each opening the agents behind it. "All events" shows the full log in the same card.
  */
-export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClearMarker, onOpenAgent }: SinceAwayCardProps) {
+export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClearMarker, onOpenAgent, sessions }: SinceAwayCardProps) {
   const [open, setOpen] = useState<AwayKey | null>(null)
   const [showAll, setShowAll] = useState(false)
   const listId = useId()
@@ -45,22 +55,26 @@ export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClea
   const summary = useMemo(() => summarizeAway(events, windowStart), [events, windowStart])
 
   const since = formatMinute(windowStart, now)
-  const title = sinceMarker ? `Since you were away · since ${since}` : 'Last hour of events'
+  const title = sinceMarker ? 'Since you were away' : 'Last hour of events'
+  const titleExtra = sinceMarker ? ` · since ${since}` : ' · last 60 min'
+
+  const latestFailed = summary.failed[0]
+  const exitCode = latestFailed ? sessions?.find((x) => x.agentId === latestFailed.agentId)?.exitCode : undefined
+  const failedLine = latestFailed ? `${latestFailed.name}${exitCode !== undefined ? ` · exit ${exitCode}` : ''}` : 'none'
 
   const figures: Figure[] = [
-    { key: 'finished', label: 'finished', count: summary.finished.length, entries: summary.finished },
-    { key: 'failed', label: 'failed', count: summary.failed.length, entries: summary.failed },
+    { key: 'finished', label: 'finished', count: summary.finished.length, sub: namesLine(summary.finished), entries: summary.finished },
+    { key: 'failed', label: 'failed', count: summary.failed.length, sub: failedLine, entries: summary.failed },
     {
       key: 'answered',
       label: summary.answered.length === 1 ? 'wait answered' : 'waits answered',
       count: summary.answered.length,
-      detail: `${formatDuration(summary.waitedMs, { compact: true })} waited`,
+      sub: summary.answered.length > 0 ? `${formatDuration(summary.waitedMs, { compact: true })} total` : 'none',
       entries: summary.answered
     },
-    { key: 'started', label: 'started', count: summary.started.length, entries: summary.started }
+    { key: 'started', label: 'started', count: summary.started.length, sub: namesLine(summary.started), entries: summary.started }
   ]
-  const shown = figures.filter((f) => f.count > 0)
-  const expanded = shown.find((f) => f.key === open)
+  const expanded = figures.find((f) => f.key === open && f.count > 0)
 
   const toggleAll = (
     <button
@@ -72,7 +86,7 @@ export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClea
     >
       All events
       <span className={styles.chevron} aria-hidden="true">
-        {showAll ? '▴' : '▾'}
+        {showAll ? '↓' : '→'}
       </span>
     </button>
   )
@@ -83,27 +97,25 @@ export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClea
     body = (
       <p className={styles.quiet}>{sinceMarker ? `Nothing happened since ${since}` : 'Nothing happened in the last hour'}</p>
     )
-  else if (shown.length === 0)
-    body = (
-      <p className={styles.quiet}>
-        {sinceMarker ? `Nothing finished, failed or waited since ${since}` : 'Nothing finished, failed or waited in the last hour'}
-      </p>
-    )
   else
     body = (
       <>
         <ul className={styles.figures} aria-label="Summary">
-          {shown.map((f) => (
-            <li key={f.key}>
+          {figures.map((f) => (
+            <li key={f.key} className={styles.figureItem}>
               <button
                 type="button"
                 className={`${styles.figure} ${styles[`figure_${f.key}`]}`}
+                data-zero={f.count === 0 ? 'true' : undefined}
+                disabled={f.count === 0}
                 aria-expanded={open === f.key}
                 aria-controls={listId}
                 onClick={() => setOpen((cur) => (cur === f.key ? null : f.key))}
               >
-                <strong className={styles.count}>{f.count}</strong> {f.label}
-                {f.detail && <span className={styles.detail}> ({f.detail})</span>}
+                <strong className={styles.count}>
+                  {f.count} {f.label}
+                </strong>
+                <span className={styles.detail}>{f.sub}</span>
               </button>
             </li>
           ))}
@@ -129,7 +141,7 @@ export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClea
     )
 
   return (
-    <Card title={title} area="away" actions={toggleAll}>
+    <Card title={title} titleExtra={titleExtra} area="away" actions={toggleAll}>
       {body}
       {showAll && (
         <div id={logId} className={styles.log}>

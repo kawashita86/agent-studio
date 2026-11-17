@@ -168,9 +168,9 @@ function Item({
             </span>
           )}
           <span className={styles.reason} data-tone={tone}>{reasonLabel(session.waitingReason)}</span>
-        </div>
-        <div className={styles.where} title={session.projectDir}>
-          {where}
+          <span className={styles.where} title={session.projectDir}>
+            {where}
+          </span>
         </div>
         {session.waitingText && (
           <div className={styles.text} title={session.waitingText}>

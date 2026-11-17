@@ -76,7 +76,7 @@ describe('OverviewView', () => {
     render(<OverviewView />)
     await screen.findByLabelText('Project filter')
     const order = screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))
-    const away = order.findIndex((l) => l === 'Last hour of events' || l?.startsWith('Since you were away'))
+    const away = order.findIndex((l) => l?.startsWith('Last hour of events') || l?.startsWith('Since you were away'))
     expect(order.indexOf('Needs you')).toBeLessThan(away)
     expect(away).toBeLessThan(order.indexOf('Sessions'))
     expect(order.indexOf('Sessions')).toBeLessThan(order.indexOf('Activity'))

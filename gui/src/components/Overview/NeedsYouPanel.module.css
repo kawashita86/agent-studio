@@ -36,7 +36,8 @@
 
 .head {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
   min-width: 0;
 }
@@ -123,6 +124,7 @@
 }
 
 .where {
+  min-width: 0;
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
   overflow: hidden;

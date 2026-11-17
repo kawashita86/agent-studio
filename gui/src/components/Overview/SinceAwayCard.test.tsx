@@ -54,17 +54,17 @@ describe('SinceAwayCard', () => {
     expect(screen.getByRole('region', { name: `Since you were away · since ${time(LAST_SEEN)}` })).toBeTruthy()
     const figures = screen.getByRole('list', { name: 'Summary' })
     expect(within(figures).getAllByRole('button').map((b) => b.textContent)).toEqual([
-      '2 finished',
-      '1 failed',
-      '2 waits answered (14m waited)',
-      '1 started'
+      '2 finishedagent-f2, agent-f1',
+      '1 failedagent-x',
+      '2 waits answered14m total',
+      '1 startedagent-n'
     ])
   })
 
   it('expands the agents behind a figure and opens them from the name', () => {
     const onOpenAgent = vi.fn()
     renderCard({ onOpenAgent })
-    const finished = screen.getByRole('button', { name: /finished/ })
+    const finished = screen.getByRole('button', { name: /\d finished/ })
     expect(finished.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(finished)
     expect(finished.getAttribute('aria-expanded')).toBe('true')
@@ -84,14 +84,21 @@ describe('SinceAwayCard', () => {
   it('honours the project filter', () => {
     renderCard({ filter: '/w/two' })
     const buttons = within(screen.getByRole('list', { name: 'Summary' })).getAllByRole('button')
-    expect(buttons.map((b) => b.textContent)).toEqual(['1 finished', '1 wait answered (10m waited)'])
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      '1 finishedagent-f2',
+      '0 failednone',
+      '1 wait answered10m total',
+      '0 startednone'
+    ])
+    // Zero figures stay visible but cannot be opened.
+    expect((buttons[1] as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('falls back to the last hour without a marker', () => {
     renderCard({ awayFrom: null })
-    expect(screen.getByRole('region', { name: 'Last hour of events' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Last hour of events · last 60 min' })).toBeTruthy()
     // The 40 min old event is inside the last hour now.
-    expect(screen.getByRole('button', { name: /finished/ }).textContent).toBe('3 finished')
+    expect(screen.getByRole('button', { name: /\d finished/ }).textContent).toBe('3 finishedagent-f2, agent-f1, +1')
   })
 
   it('does not count events older than the fallback hour', () => {

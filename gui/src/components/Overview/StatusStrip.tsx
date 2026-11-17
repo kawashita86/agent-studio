@@ -51,10 +51,10 @@ function Chip({ dot, count, label, detail, pressed, attention, onClick, chart }:
   return (
     <div className={styles.chip} data-attention={attention ? 'true' : undefined} data-pressed={pressed ? 'true' : undefined}>
       <button type="button" className={styles.main} aria-pressed={pressed} onClick={onClick}>
-        <span className={`${dotStyles.dot} ${dotStyles[dot]}`} aria-hidden="true" />
+        <span className={`${styles.dot} ${dotStyles[dot]}`} aria-hidden="true" />
         <strong className={styles.count}>{count}</strong>
         <span className={styles.label}>{label}</span>
-        {detail && <span className={styles.detail}>· {detail}</span>}
+        {detail && <span className={styles.detail}>{detail}</span>}
       </button>
       {chart && (
         <button

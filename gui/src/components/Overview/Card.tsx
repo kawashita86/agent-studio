@@ -3,6 +3,8 @@ import styles from './OverviewView.module.css'
 
 interface CardProps {
   title: string
+  /** Muted, normal-weight text after the title (for example ` · since 14:02`); part of the card's name. */
+  titleExtra?: string
   /** Grid area name, see OverviewView.module.css. */
   area: 'needs' | 'away' | 'sessions' | 'activity'
   /** Short text on the right of the title. */
@@ -16,11 +18,11 @@ interface CardProps {
   children: ReactNode
 }
 
-export function Card({ title, area, meta, actions, attention, focusRef, children }: CardProps) {
+export function Card({ title, titleExtra, area, meta, actions, attention, focusRef, children }: CardProps) {
   return (
     <section className={`${styles.card} ${styles[area]} ${attention ? styles.attention : ''}`}
       data-attention={attention ? 'true' : undefined}
-      aria-label={title}
+      aria-label={titleExtra ? `${title}${titleExtra}` : title}
       ref={focusRef}
       tabIndex={focusRef ? -1 : undefined}
     >
@@ -28,6 +30,7 @@ export function Card({ title, area, meta, actions, attention, focusRef, children
         <h3 className={styles.cardTitle}>
           {attention && <span className={styles.attentionDot} aria-hidden="true" />}
           {title}
+          {titleExtra && <span className={styles.cardTitleExtra}>{titleExtra}</span>}
         </h3>
         {(actions || meta !== undefined) && (
           <div className={styles.cardHeaderEnd}>

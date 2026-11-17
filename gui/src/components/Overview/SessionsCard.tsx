@@ -15,7 +15,7 @@ export type SessionsLayout = 'list' | 'repos' | 'board'
 export const LAYOUT_STORAGE_KEY = 'agentStudio.overview.sessionsLayout'
 
 const LAYOUTS: { id: SessionsLayout; label: string }[] = [
-  { id: 'list', label: 'List' },
+  { id: 'list', label: 'Status' },
   { id: 'repos', label: 'Repos' },
   { id: 'board', label: 'Board' }
 ]
@@ -86,6 +86,7 @@ function Groups({
                   session={s}
                   selected={s.agentId === selectedId}
                   hideFolder={repos && folderOf(s) === group.label}
+                  withWord={repos || group.key === 'review'}
                   {...rest}
                 />
               ))}

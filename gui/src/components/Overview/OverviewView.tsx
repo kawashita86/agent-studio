@@ -301,6 +301,7 @@ export function OverviewView({ onOpenNewAgent, onJumpToAgent, overview, usage, o
           awayFrom={lastSeen.visitFrom}
           onClearMarker={lastSeen.clearMarker}
           onOpenAgent={openDetails}
+          sessions={allSessions}
         />
 
         <SessionsCard

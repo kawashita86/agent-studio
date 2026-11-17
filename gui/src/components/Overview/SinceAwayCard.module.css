@@ -10,26 +10,40 @@
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2) var(--space-3);
+  gap: 10px;
+}
+
+.figureItem {
+  flex: 1 1 140px;
+  min-width: 0;
+  display: flex;
 }
 
 .figure {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-1);
-  padding: 4px var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-text-secondary);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-surface));
+  color: var(--color-text-primary);
   font-size: var(--font-size-sm);
+  text-align: left;
   cursor: pointer;
 }
 
-.figure:hover,
+.figure:hover:not(:disabled),
 .figure[aria-expanded='true'] {
-  background: var(--color-accent-subtle);
-  color: var(--color-text-primary);
+  border-color: var(--color-border);
+  background: color-mix(in srgb, var(--color-text-primary) 10%, var(--color-surface));
+}
+
+.figure:disabled {
+  cursor: default;
 }
 
 .figure:focus-visible,
@@ -40,20 +54,30 @@
 }
 
 .count {
-  font-size: var(--font-size-md);
+  font-size: 15px;
+  font-weight: var(--font-weight-bold, 700);
   font-variant-numeric: tabular-nums;
   color: var(--color-text-primary);
 }
 
-.figure_failed .count {
+.figure[data-zero='true'] .count {
+  color: var(--color-text-muted);
+}
+
+.figure_failed:not([data-zero='true']) .count {
   color: var(--color-status-error);
 }
 
-.figure_finished .count {
-  color: var(--color-status-running);
+.figure_finished:not([data-zero='true']) .count {
+  color: var(--color-status-finished);
 }
 
 .detail {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-xs);
   color: var(--color-text-muted);
 }
 
@@ -108,23 +132,21 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 2px var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  padding: 0;
+  border: none;
   background: transparent;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
   cursor: pointer;
 }
 
 .allToggle:hover,
 .allToggle[aria-expanded='true'] {
-  background: var(--color-accent-subtle);
   color: var(--color-text-primary);
 }
 
 .chevron {
-  font-size: 10px;
+  font-size: var(--font-size-sm);
 }
 
 .log {

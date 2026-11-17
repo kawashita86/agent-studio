@@ -3,7 +3,7 @@
 import { useMemo } from 'react'
 import type { OverviewSession } from '@shared/overview/types'
 import { boardColumns, type BoardColumn } from '@shared/overview/grouping'
-import { Where, StatusFact, PrPill, type SessionItemProps } from './SessionRow'
+import { Where, StatusDot, StatusPill, DiffStat, PrPill, type SessionItemProps } from './SessionRow'
 import { agentLabel } from './sessionFacts'
 import styles from './Sessions.module.css'
 
@@ -31,11 +31,15 @@ function BoardCard({
         onClick={(e) => onOpenDetails(session.agentId, e.currentTarget)}
         aria-label={`Details of ${session.name}`}
       >
-        <span className={styles.boardName} title={session.name}>
-          {session.name}
+        <span className={styles.boardTitle}>
+          <StatusDot session={session} />
+          <span className={styles.boardName} title={session.name}>
+            {session.name}
+          </span>
         </span>
-        <StatusFact session={session} now={now} />
         <Where session={session} />
+        <DiffStat changes={session.changes} />
+        <StatusPill session={session} now={now} />
         <span className={styles.boardAgent}>{agentLabel(session, showProvider)}</span>
       </button>
       <PrPill pr={session.changes?.pr} />

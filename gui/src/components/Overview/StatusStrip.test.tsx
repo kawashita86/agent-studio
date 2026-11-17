@@ -31,8 +31,8 @@ describe('StatusStrip', () => {
   it('shows counts, labels and details', () => {
     renderStrip()
     const chip = (name: RegExp) => screen.getByRole('button', { name }).textContent
-    expect(chip(/^\d+\s*Working/)).toBe('3Working· longest 18m')
-    expect(chip(/^\d+\s*Idle/)).toBe('3Idle· 1 stale')
+    expect(chip(/^\d+\s*Working/)).toBe('3Workinglongest 18m')
+    expect(chip(/^\d+\s*Idle/)).toBe('3Idle1 stale')
     expect(chip(/^\d+\s*Finished/)).toBe('2Finished')
     expect(chip(/^\d+\s*Failed/)).toBe('1Failed')
     expect(chip(/^\d+\s*Needs you/)).toBe('0Needs you')

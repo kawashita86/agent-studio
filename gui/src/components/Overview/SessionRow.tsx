@@ -93,27 +93,47 @@ export function PrPill({ pr }: { pr: PrSummary | undefined }) {
   )
 }
 
-export function StatusFact({ session, now }: { session: OverviewSession; now: number }) {
+/** The status dot, before the agent name. The status is its tooltip and its text for screen readers. */
+export function StatusDot({ session }: { session: OverviewSession }) {
+  const label = statusLabel(session)
+  return (
+    <span className={`${styles.statusDot} ${styles[dotKey(session)]}`} title={label}>
+      <span className="visually-hidden">{label}</span>
+    </span>
+  )
+}
+
+/**
+ * Compact status pill: the time in the state while live (`18m`), `exit 1` and when it ended otherwise.
+ * `withWord` keeps the status word (`Idle 4m`) for places where the group heading does not say it.
+ */
+export function StatusPill({ session, now, withWord }: { session: OverviewSession; now: number; withWord?: boolean }) {
   const quiet = quietText(session, now)
   const ended = isEnded(session.status)
   const endedAt = session.endedAt ?? session.statusSince
+  const word = withWord ? statusLabel(session) : null
+  const tone = session.status === 'working' ? 'green' : session.status === 'failed' ? 'red' : 'neutral'
+  let text: string
+  let ago: string | null = null
+  if (ended) {
+    const agoText = `${session.status === 'not-running' ? 'last active' : 'ended'} ${formatAgo(endedAt, now)}`
+    if (session.status === 'failed' && session.exitCode !== undefined) {
+      text = `exit ${session.exitCode}`
+      ago = agoText
+    } else {
+      text = agoText
+    }
+  } else {
+    text = formatDuration(now - session.statusSince, { compact: true })
+  }
   return (
     <span className={styles.statusCell}>
-      <span className={styles.statusLine}>
-        <span className={`${styles.dot} ${styles[dotKey(session)]}`} aria-hidden="true" />
-        <span className={styles.statusText}>{statusLabel(session)}</span>
-        {session.status === 'failed' && session.exitCode !== undefined && (
-          <span className={styles.duration}>exit {session.exitCode}</span>
-        )}
-        {ended ? (
-          <span className={`${styles.duration} ${styles.endedAgo}`} title={formatClock(endedAt, now)}>
-            {session.status === 'not-running' ? 'last active' : 'ended'} {formatAgo(endedAt, now)}
-          </span>
-        ) : (
-          <span className={styles.duration}>{formatDuration(now - session.statusSince, { compact: true })}</span>
-        )}
-      </span>
-      <DiffStat changes={session.changes} />
+      <span className={`${styles.pill} ${styles[`pill_${tone}`]}`}>{word ? `${word} ${text}` : text}</span>
+      {ago && (
+        <span className={`${styles.duration} ${styles.endedAgo}`} title={formatClock(endedAt, now)}>
+          {ago}
+        </span>
+      )}
       {quiet && (
         <span
           className={styles.quiet}
@@ -133,8 +153,9 @@ export function SessionRow({
   onOpenDetails,
   onJumpToAgent,
   selected,
-  hideFolder
-}: SessionItemProps & { hideFolder?: boolean }) {
+  hideFolder,
+  withWord
+}: SessionItemProps & { hideFolder?: boolean; withWord?: boolean }) {
   return (
     <li className={`${styles.row} ${selected ? styles.selected : ''}`}>
       <button
@@ -144,15 +165,21 @@ export function SessionRow({
         onClick={(e) => onOpenDetails(session.agentId, e.currentTarget)}
         aria-label={`Details of ${session.name}`}
       >
-        <span className={`${styles.cell} ${styles.colName}`} title={session.name}>
-          {session.name}
+        <StatusDot session={session} />
+        <span className={`${styles.cell} ${styles.colName}`}>
+          <span className={styles.name} title={session.name}>
+            {session.name}
+          </span>
+          <span className={styles.colAgent}>{agentLabel(session, showProvider)}</span>
         </span>
-        <span className={`${styles.cell} ${styles.colAgent}`}>{agentLabel(session, showProvider)}</span>
         <span className={`${styles.cell} ${styles.colWhere}`}>
           <Where session={session} hideFolder={hideFolder} />
         </span>
+        <span className={`${styles.cell} ${styles.colChanges}`}>
+          <DiffStat changes={session.changes} />
+        </span>
         <span className={`${styles.cell} ${styles.colStatus}`}>
-          <StatusFact session={session} now={now} />
+          <StatusPill session={session} now={now} withWord={withWord} />
         </span>
       </button>
       {/* Always present, so the columns of rows with and without a pull request line up. */}

@@ -15,6 +15,7 @@ import type {
   PermissionPromptInfo
 } from '@shared/overview/types'
 import type { UsageState } from '@shared/usage/types'
+import type { HistoryResponse, OverviewEvent } from '@shared/overview/types'
 import type { AppInfo } from './transport'
 
 export const MOCK_APP_INFO: AppInfo = {
@@ -181,6 +182,72 @@ export function overviewSnapshot(agents: AgentState[]): OverviewSnapshot {
     longestIdleMs: count('idle') > 0 ? 240_000 : null
   }
   return { at, sessions, counts }
+}
+
+/** Claude plan limits (5h at 42%, weekly at 78%) so the Overview limits bar renders in a plain browser. */
+export function mockUsageState(): UsageState {
+  const now = Date.now()
+  const win = (id: string, kind: 'session' | 'weekly', label: string, usedPercent: number, resetsIn: number) => ({
+    provider: 'claude' as const,
+    account: 'default',
+    id,
+    kind,
+    label,
+    usedPercent,
+    resetsAt: now + resetsIn
+  })
+  return {
+    ...emptyUsageState(),
+    claude: [
+      {
+        account: 'default',
+        configDir: '~/.claude',
+        plan: 'Max',
+        status: 'ok',
+        windows: [
+          win('session', 'session', '5-hour window', 42, 2 * 3_600_000 + 10 * 60_000),
+          win('weekly', 'weekly', 'Weekly', 78, 3 * 86_400_000)
+        ],
+        fetchedAt: now,
+        checkedAt: now
+      }
+    ]
+  }
+}
+
+/** Events of the last hour (2 finished, 1 failed, 2 answered waits, 1 appeared) for the "Since you were away" card. */
+export function mockOverviewHistory(sinceMs: number, agents: AgentState[]): HistoryResponse {
+  const now = Date.now()
+  const min = 60_000
+  const pick = (i: number) => agents[i % Math.max(1, agents.length)]
+  const ev = (i: number, minutesAgo: number, extra: Partial<OverviewEvent>): OverviewEvent => {
+    const a = pick(i)
+    const at = now - minutesAgo * min
+    const kind = extra.kind ?? 'status'
+    return {
+      id: `${a?.id ?? 'mock'}@${at}:${kind}`,
+      at,
+      kind,
+      agentId: a?.id ?? 'mock',
+      name: a?.name ?? 'mock-agent',
+      projectDir: a?.projectDir ?? '/work/mock',
+      ...extra
+    }
+  }
+  const events: OverviewEvent[] =
+    agents.length === 0
+      ? []
+      : [
+          ev(0, 52, { to: 'finished', from: 'working' }),
+          ev(1, 44, { from: 'needs-you', to: 'working', waitedMs: 9 * min }),
+          ev(2, 31, { to: 'failed', from: 'working' }),
+          ev(3, 22, { to: 'finished', from: 'working' }),
+          ev(1, 14, { from: 'needs-you', to: 'working', waitedMs: 5 * min }),
+          ev(4, 6, { kind: 'appeared', to: 'working' })
+        ]
+  const known: HistoryResponse['agents'] = {}
+  for (const e of events) known[e.agentId] = { name: e.name, projectDir: e.projectDir }
+  return { since: sinceMs, startedAt: now - 2 * 3_600_000, starts: [], points: [], events, agents: known }
 }
 
 export function emptyUsageState(): UsageState {

@@ -10,29 +10,31 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
-}
-
-.limit[data-dimmed='true'] {
-  opacity: 0.6;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
 }
 
 .limitLabel {
   white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+
+/* Dimmed (the window is stale or not current): only the label is muted. */
+.limit[data-dimmed='true'] .limitLabel {
+  color: var(--color-text-muted);
 }
 
 .bar {
-  width: 56px;
-  height: 4px;
-  border-radius: var(--radius-full);
-  background: var(--color-border);
+  width: 104px;
+  height: 6px;
+  flex: none;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-text-primary) 14%, var(--color-surface));
   overflow: hidden;
 }
 
 .barFill {
   height: 100%;
-  border-radius: var(--radius-full);
   background: var(--color-status-running);
 }
 
