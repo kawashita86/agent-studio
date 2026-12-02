@@ -1,8 +1,11 @@
 .root {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
-  gap: var(--space-2) var(--space-4);
+  gap: var(--space-1) var(--space-4);
+  /* In the Overview header: gives up width first, wrapping onto a second row instead of pushing the filter down. */
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -26,8 +29,9 @@
 
 .bar {
   width: 104px;
+  min-width: 48px;
   height: 6px;
-  flex: none;
+  flex: 0 1 104px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--color-text-primary) 14%, var(--color-surface));
   overflow: hidden;
