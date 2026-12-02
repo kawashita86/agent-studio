@@ -29,15 +29,20 @@ describe('LimitsBar', () => {
     vi.useRealTimers()
   })
 
-  it('shows at most four limit bars with short labels, percent and a tooltip', async () => {
+  it('shows one bar per account (its tightest window) with a short label, percent and every window in the tooltip', async () => {
     renderBar()
     await screen.findByText('48.2M')
     const bars = screen.getAllByRole('progressbar')
-    expect(bars).toHaveLength(4)
+    expect(bars).toHaveLength(2)
     expect(screen.getByText('Claude default 5h')).toBeTruthy()
     expect(screen.getByText('29%')).toBeTruthy()
+    // The alternative account's weekly window (26%) is closer to its limit than its 5h window (20%).
+    expect(screen.getByText('Claude alternative week')).toBeTruthy()
+    expect(screen.queryByText('Claude alternative 5h')).toBeNull()
     const first = bars[0].parentElement!
-    expect(first.getAttribute('title')).toBe('Claude default · session (5h) · 29% used · resets in 1h 48m')
+    const [tightest, other] = first.getAttribute('title')!.split('\n')
+    expect(tightest).toBe('Claude default · session (5h) · 29% used · resets in 1h 48m')
+    expect(other).toMatch(/^Claude default · weekly · 4% used · resets /)
     expect(first.getAttribute('data-severity')).toBe('ok')
   })
 

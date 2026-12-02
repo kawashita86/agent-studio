@@ -27,16 +27,41 @@ export function shortLimitLabel(label: string): string {
   return name ? `${source} ${name}` : source
 }
 
-function LimitBar({ tile, now }: { tile: LimitTile; now: number }) {
+/** `Claude work · weekly` -> `Claude work`: the account (or provider) a tile belongs to. */
+function tileSource(tile: LimitTile): string {
+  return tile.label.split(' \u00B7 ')[0]
+}
+
+/**
+ * One tile per account: the window closest to its limit, in the accounts' order. The other windows
+ * of that account are kept for the tooltip.
+ */
+export function tightestPerSource(tiles: LimitTile[]): { tile: LimitTile; others: LimitTile[] }[] {
+  const groups = new Map<string, LimitTile[]>()
+  for (const t of tiles) {
+    const key = tileSource(t)
+    groups.set(key, [...(groups.get(key) ?? []), t])
+  }
+  return [...groups.values()].map((group) => {
+    const tile = group.reduce((a, b) => (b.timed!.window.usedPercent > a.timed!.window.usedPercent ? b : a))
+    return { tile, others: group.filter((t) => t !== tile) }
+  })
+}
+
+function describe(tile: LimitTile, now: number): string {
+  const w = tile.timed!.window
+  return [tile.label, `${Math.round(w.usedPercent)}% used`, formatResets(w.resetsAt, now)].filter(Boolean).join(' \u00B7 ')
+}
+
+function LimitBar({ tile, now, others = [] }: { tile: LimitTile; now: number; others?: LimitTile[] }) {
   const w = tile.timed!.window
   const used = Math.round(w.usedPercent)
-  const resets = formatResets(w.resetsAt, now)
   return (
     <div
       className={styles.limit}
       data-severity={limitSeverity(w.usedPercent)}
       data-dimmed={tile.dimmed}
-      title={[tile.label, `${used}% used`, resets].filter(Boolean).join(' · ')}
+      title={[tile, ...others].map((t) => describe(t, now)).join('\n')}
     >
       <span className={styles.limitLabel}>{shortLimitLabel(tile.label)}</span>
       <div className={styles.bar} role="progressbar" aria-label={tile.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={used}>
@@ -93,8 +118,9 @@ export function LimitsBar({ state, projectDir, onOpenReport, tightestOnly }: Lim
 
   return (
     <div className={styles.root} role="group" aria-label="Usage and limits">
-      {tiles.map((t) => (
-        <LimitBar key={t.key} tile={t} now={now} />
+      {/* One bar per account keeps the header on one line; every window is in the tooltip and the report. */}
+      {tightestPerSource(tiles).map(({ tile, others }) => (
+        <LimitBar key={tile.key} tile={tile} others={others} now={now} />
       ))}
       {tokens > 0 && <TokensToday tokens={tokens} projectKey={projectKey} />}
       {onOpenReport && (
