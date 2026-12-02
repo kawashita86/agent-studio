@@ -154,3 +154,24 @@
   padding-top: var(--space-3);
   border-top: 1px solid var(--color-border-subtle);
 }
+
+/* Cockpit rail: four small tiles side by side, the count over a one-word label. */
+
+.compact {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.compact .figureItem {
+  flex: 1 1 0;
+}
+
+.compact .figure {
+  align-items: center;
+  padding: 6px 4px;
+  text-align: center;
+}
+
+.compact .count {
+  font-size: var(--font-size-lg);
+}

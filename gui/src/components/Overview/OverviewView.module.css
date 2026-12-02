@@ -266,3 +266,24 @@
     animation: none;
   }
 }
+
+/* A layout switch fades the new layout in. */
+
+.layout {
+  animation: layoutFade 150ms ease-out;
+}
+
+@keyframes layoutFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layout {
+    animation: none;
+  }
+}

@@ -1,9 +1,10 @@
-import { useId, useMemo, useState } from 'react'
+import { useId, useState } from 'react'
 import type { HistoryResponse, OverviewSession } from '@shared/overview/types'
 import { Card, EmptyState } from './Card'
 import { EventsLog } from './EventsLog'
-import { formatDuration, formatMinute, formatTimeOfDay } from './format'
-import { awayWindow, eventsForProject, summarizeAway, type AwayEntry, type AwayKey } from './sinceAway'
+import { formatDuration, formatTimeOfDay } from './format'
+import { type AwayEntry, type AwayKey } from './sinceAway'
+import { useAway } from './useAway'
 import styles from './SinceAwayCard.module.css'
 
 interface SinceAwayCardProps {
@@ -19,11 +20,15 @@ interface SinceAwayCardProps {
   onOpenAgent: (agentId: string, trigger: HTMLElement) => void
   /** Current agents, used to show the exit code of a failed one. */
   sessions?: OverviewSession[]
+  /** Four small tiles without agent names and without the "All events" toggle (Cockpit rail). */
+  compact?: boolean
 }
 
 interface Figure {
   key: AwayKey
   label: string
+  /** One word for the compact tiles. */
+  short: string
   count: number
   /** Muted line under the count, for example the agent names or the total wait. */
   sub: string
@@ -42,19 +47,14 @@ function namesLine(entries: AwayEntry[]): string {
  * What happened since the user last looked: finished, failed, answered waits and new agents,
  * each opening the agents behind it. "All events" shows the full log in the same card.
  */
-export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClearMarker, onOpenAgent, sessions }: SinceAwayCardProps) {
+export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClearMarker, onOpenAgent, sessions, compact }: SinceAwayCardProps) {
   const [open, setOpen] = useState<AwayKey | null>(null)
   const [showAll, setShowAll] = useState(false)
   const listId = useId()
   const logId = useId()
 
-  const { from, sinceMarker } = awayWindow(awayFrom, now)
-  // The fallback start follows the clock; rounding to the minute keeps the sums from being redone every second.
-  const windowStart = sinceMarker ? from : Math.floor(from / 60_000) * 60_000
-  const events = useMemo(() => eventsForProject(history, filter), [history, filter])
-  const summary = useMemo(() => summarizeAway(events, windowStart), [events, windowStart])
+  const { sinceMarker, since, summary } = useAway(history, filter, now, awayFrom)
 
-  const since = formatMinute(windowStart, now)
   const title = sinceMarker ? 'Since you were away' : 'Last hour of events'
   const titleExtra = sinceMarker ? ` · since ${since}` : ' · last 60 min'
 
@@ -63,16 +63,17 @@ export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClea
   const failedLine = latestFailed ? `${latestFailed.name}${exitCode !== undefined ? ` · exit ${exitCode}` : ''}` : 'none'
 
   const figures: Figure[] = [
-    { key: 'finished', label: 'finished', count: summary.finished.length, sub: namesLine(summary.finished), entries: summary.finished },
-    { key: 'failed', label: 'failed', count: summary.failed.length, sub: failedLine, entries: summary.failed },
+    { key: 'finished', label: 'finished', short: 'finished', count: summary.finished.length, sub: namesLine(summary.finished), entries: summary.finished },
+    { key: 'failed', label: 'failed', short: 'failed', count: summary.failed.length, sub: failedLine, entries: summary.failed },
     {
       key: 'answered',
       label: summary.answered.length === 1 ? 'wait answered' : 'waits answered',
+      short: 'answered',
       count: summary.answered.length,
       sub: summary.answered.length > 0 ? `${formatDuration(summary.waitedMs, { compact: true })} total` : 'none',
       entries: summary.answered
     },
-    { key: 'started', label: 'started', count: summary.started.length, sub: namesLine(summary.started), entries: summary.started }
+    { key: 'started', label: 'started', short: 'started', count: summary.started.length, sub: namesLine(summary.started), entries: summary.started }
   ]
   const expanded = figures.find((f) => f.key === open && f.count > 0)
 
@@ -100,22 +101,33 @@ export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClea
   else
     body = (
       <>
-        <ul className={styles.figures} aria-label="Summary">
+        <ul className={`${styles.figures} ${compact ? styles.compact : ''}`} aria-label="Summary">
           {figures.map((f) => (
             <li key={f.key} className={styles.figureItem}>
               <button
                 type="button"
                 className={`${styles.figure} ${styles[`figure_${f.key}`]}`}
+                aria-label={compact ? `${f.count} ${f.label}` : undefined}
+                title={compact ? `${f.count} ${f.label}: ${f.sub}` : undefined}
                 data-zero={f.count === 0 ? 'true' : undefined}
                 disabled={f.count === 0}
                 aria-expanded={open === f.key}
                 aria-controls={listId}
                 onClick={() => setOpen((cur) => (cur === f.key ? null : f.key))}
               >
-                <strong className={styles.count}>
-                  {f.count} {f.label}
-                </strong>
-                <span className={styles.detail}>{f.sub}</span>
+                {compact ? (
+                  <>
+                    <strong className={styles.count}>{f.count}</strong>
+                    <span className={styles.detail}>{f.short}</span>
+                  </>
+                ) : (
+                  <>
+                    <strong className={styles.count}>
+                      {f.count} {f.label}
+                    </strong>
+                    <span className={styles.detail}>{f.sub}</span>
+                  </>
+                )}
               </button>
             </li>
           ))}
@@ -141,9 +153,9 @@ export function SinceAwayCard({ history, filter, now, lastSeen, awayFrom, onClea
     )
 
   return (
-    <Card title={title} titleExtra={titleExtra} area="away" actions={toggleAll}>
+    <Card title={title} titleExtra={titleExtra} area="away" actions={compact ? undefined : toggleAll}>
       {body}
-      {showAll && (
+      {showAll && !compact && (
         <div id={logId} className={styles.log}>
           <EventsLog
             history={history}

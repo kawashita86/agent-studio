@@ -1,6 +1,10 @@
 export type HydraCommandId =
   | 'toggle-view'
   | 'show-overview'
+  | 'overview-layout-inbox'
+  | 'overview-layout-cockpit'
+  | 'overview-layout-board'
+  | 'overview-layout-next'
   | 'switch-agent-by-index'
   | 'new-agent'
   | 'close-agent'
@@ -49,6 +53,10 @@ export interface KeybindingMatch {
 const COMMAND_DEFINITIONS = [
   { id: 'toggle-view', label: 'Toggle Chat / Grid View', category: 'Navigation', showInShortcuts: true, showInPalette: true },
   { id: 'show-overview', label: 'Show Overview', category: 'Navigation', showInShortcuts: true, showInPalette: true },
+  { id: 'overview-layout-inbox', label: 'Overview: Inbox layout', category: 'Navigation', showInShortcuts: false, showInPalette: true },
+  { id: 'overview-layout-cockpit', label: 'Overview: Cockpit layout', category: 'Navigation', showInShortcuts: false, showInPalette: true },
+  { id: 'overview-layout-board', label: 'Overview: Board layout', category: 'Navigation', showInShortcuts: false, showInPalette: true },
+  { id: 'overview-layout-next', label: 'Overview: Next layout', category: 'Navigation', showInShortcuts: false, showInPalette: true },
   { id: 'switch-agent-by-index', label: 'Switch to agent by index', category: 'Navigation', showInShortcuts: true, showInPalette: false },
   { id: 'new-agent', label: 'New Agent', category: 'Agents', showInShortcuts: true, showInPalette: true },
   { id: 'close-agent', label: 'Close Selected Agent', category: 'Agents', showInShortcuts: true, showInPalette: true },

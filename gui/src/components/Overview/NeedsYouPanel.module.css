@@ -371,3 +371,33 @@
   background: var(--color-accent-subtle);
   color: var(--color-text-primary);
 }
+
+/* In a narrow Board lane the timer and the actions go under the text. */
+
+.compact .item {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.compact .main {
+  flex: 1 1 calc(100% - 24px);
+}
+
+.compact .item.large {
+  padding: var(--space-3);
+}
+
+.compact .timer {
+  margin-left: 20px;
+}
+
+.compact .command {
+  /* Narrow lane: the command wraps more, so give it more lines before it scrolls. */
+  max-height: 12em;
+}
+
+.compact .actions {
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  padding-left: 20px;
+}

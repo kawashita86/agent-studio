@@ -171,6 +171,7 @@ const baseConfig: AppConfig = {
   maxAgents: 8,
   theme: 'dark',
   defaultViewMode: 'chat',
+  overviewLayout: 'inbox',
   defaultProjectDir: '/tmp',
   defaultEditor: 'vscode',
   importSessionsOnStartup: true,
@@ -513,6 +514,37 @@ describe('App flow behavior', () => {
     await screen.findByText('chat-view')
     fireEvent.keyDown(window, { key: 'O', ctrlKey: true, shiftKey: true })
     expect(currentViewMode).toBe('overview')
+  })
+
+  it('moves to the next Overview layout when the shortcut is pressed inside the Overview', async () => {
+    window.localStorage.setItem('agentStudio.workspace-ui:v1', JSON.stringify({ viewMode: 'overview' }))
+    currentViewMode = 'overview'
+    setupViewModeMock()
+    render(<App />)
+    await screen.findByText('overview-view')
+
+    fireEvent.keyDown(window, { key: 'O', ctrlKey: true, shiftKey: true })
+    expect(mockUpdateConfig).toHaveBeenCalledWith({ overviewLayout: 'cockpit' })
+    expect(currentViewMode).toBe('overview')
+  })
+
+  it('wraps from the Board layout back to Inbox', async () => {
+    currentConfig = { ...baseConfig, overviewLayout: 'board' }
+    window.localStorage.setItem('agentStudio.workspace-ui:v1', JSON.stringify({ viewMode: 'overview' }))
+    currentViewMode = 'overview'
+    setupViewModeMock()
+    render(<App />)
+    await screen.findByText('overview-view')
+    fireEvent.keyDown(window, { key: 'O', ctrlKey: true, shiftKey: true })
+    expect(mockUpdateConfig).toHaveBeenCalledWith({ overviewLayout: 'inbox' })
+  })
+
+  it('does not touch the layout when the shortcut opens the Overview from another view', async () => {
+    render(<App />)
+    await screen.findByText('chat-view')
+    fireEvent.keyDown(window, { key: 'O', ctrlKey: true, shiftKey: true })
+    expect(currentViewMode).toBe('overview')
+    expect(mockUpdateConfig).not.toHaveBeenCalledWith(expect.objectContaining({ overviewLayout: expect.anything() }))
   })
 
   it('jumps from the Overview to an agent in the Chat view', async () => {

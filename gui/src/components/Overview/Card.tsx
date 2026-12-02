@@ -5,8 +5,8 @@ interface CardProps {
   title: string
   /** Muted, normal-weight text after the title (for example ` · since 14:02`); part of the card's name. */
   titleExtra?: string
-  /** Grid area name, see OverviewView.module.css. */
-  area: 'needs' | 'away' | 'sessions' | 'activity'
+  /** Grid area name, see OverviewView.module.css; leave out when the card is not placed by the Inbox grid. */
+  area?: 'needs' | 'away' | 'sessions' | 'activity'
   /** Short text on the right of the title. */
   meta?: ReactNode
   /** Controls placed in the header, before the meta text. */
@@ -20,7 +20,7 @@ interface CardProps {
 
 export function Card({ title, titleExtra, area, meta, actions, attention, focusRef, children }: CardProps) {
   return (
-    <section className={`${styles.card} ${styles[area]} ${attention ? styles.attention : ''}`}
+    <section className={`${styles.card} ${area ? styles[area] : ''} ${attention ? styles.attention : ''}`}
       data-attention={attention ? 'true' : undefined}
       aria-label={titleExtra ? `${title}${titleExtra}` : title}
       ref={focusRef}

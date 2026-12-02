@@ -1,0 +1,166 @@
+/*
+ * Five lanes side by side. A lane never gets narrower than its minimum, so below about 1200px of width
+ * the board scrolls sideways instead of squeezing the cards.
+ */
+.board {
+  display: grid;
+  grid-template-columns: minmax(260px, 1.3fr) repeat(4, minmax(210px, 1fr));
+  gap: 10px;
+  align-items: start;
+  overflow-x: auto;
+  padding-bottom: var(--space-2);
+}
+
+.board.single {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-x: visible;
+}
+
+.lane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 160px;
+  padding: var(--space-2);
+  background: var(--workspace-panel-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.lane.attention {
+  border-color: color-mix(in srgb, var(--color-status-starting) 55%, transparent);
+  background: linear-gradient(
+    color-mix(in srgb, var(--color-status-starting) 10%, transparent),
+    var(--workspace-panel-bg) 60%
+  );
+}
+
+.laneHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  /* Same height with or without the chart button, so the lane titles line up. */
+  min-height: 26px;
+}
+
+.laneTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 2px var(--space-1);
+  background: transparent;
+  color: var(--color-text-secondary);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.laneTitle:hover,
+.laneTitle[aria-pressed='true'] {
+  background: var(--color-accent-subtle);
+  color: var(--color-text-primary);
+}
+
+.laneName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.laneCount {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chartBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  border-radius: var(--radius-sm);
+  flex: none;
+}
+
+.chartBtn:hover,
+.chartBtn[aria-expanded='true'] {
+  background: var(--color-accent-subtle);
+  color: var(--color-text-primary);
+}
+
+.laneTitle:focus-visible,
+.chartBtn:focus-visible,
+.more:focus-visible,
+.filterChip:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.empty {
+  margin: 0;
+  padding: var(--space-3) 0;
+  text-align: center;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  border: 1px dashed var(--color-border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.more {
+  align-self: center;
+  padding: 3px var(--space-3);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.more:hover {
+  color: var(--color-text-primary);
+}
+
+.away {
+  margin-bottom: 12px;
+}
+
+.filterRow {
+  margin-bottom: var(--space-2);
+}
+
+.filterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-full);
+  background: var(--color-accent-subtle);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+}
+
+.activity {
+  margin-top: 12px;
+}

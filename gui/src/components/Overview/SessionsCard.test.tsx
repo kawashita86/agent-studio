@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OverviewSession } from '@shared/overview/types'
-import { LAYOUT_STORAGE_KEY, SessionsCard } from './SessionsCard'
+import { LAYOUT_STORAGE_KEY, migrateStoredBoardSegment, SessionsCard } from './SessionsCard'
 
 const NOW = 100_000_000
 
@@ -89,8 +89,7 @@ describe('changes in the rows', () => {
     expect(openExternal).not.toHaveBeenCalled()
   })
 
-  it('shows the diff and the PR pill on board cards', () => {
-    window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'board')
+  it('shows the diff and the PR pill on a row', () => {
     const pr = { number: 9, state: 'merged' as const, url: 'https://x/9' }
     renderCard([s('a', 'idle', { changes: { ...changes, pr } })])
     expect(screen.getByText('+142')).toBeTruthy()
@@ -131,8 +130,21 @@ describe('SessionsCard', () => {
     cleanup()
     renderCard([s('a', 'working')])
     expect(screen.getByRole('button', { name: 'Repos' }).getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
-    expect(window.localStorage.getItem(LAYOUT_STORAGE_KEY)).toBe('board')
+  })
+
+  it('has only the Status and Repos segments (the Board layout of the Overview replaced the Board one)', () => {
+    renderCard([s('a', 'working')])
+    const group = screen.getByRole('group', { name: 'Sessions layout' })
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['Status', 'Repos'])
+  })
+
+  it('falls back to Status for a stored board choice and migrates it once', () => {
+    window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'board')
+    renderCard([s('a', 'working')])
+    expect(screen.getByRole('button', { name: 'Status' }).getAttribute('aria-pressed')).toBe('true')
+    expect(migrateStoredBoardSegment()).toBe(true)
+    expect(window.localStorage.getItem(LAYOUT_STORAGE_KEY)).toBe('list')
+    expect(migrateStoredBoardSegment()).toBe(false)
   })
 
   it('names the worktree folder in Repos only when it differs from the repository', () => {
@@ -144,17 +156,6 @@ describe('SessionsCard', () => {
     expect(screen.getAllByText('a-wt')).toHaveLength(1)
     // Only the group heading says "a": the folder of the main checkout is not repeated.
     expect(screen.getAllByText('a')).toHaveLength(1)
-  })
-
-  it('caps board columns at five cards with a note for the rest', () => {
-    window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'board')
-    const many = Array.from({ length: 7 }, (_, i) => s(`w${i}`, 'working'))
-    renderCard([...many, s('n', 'needs-you')])
-    const working = screen.getByRole('region', { name: 'Working' })
-    expect(within(working).getAllByRole('listitem')).toHaveLength(5)
-    expect(within(working).getByText('and 2 more in the list')).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: 'Needs you' })).getByText('agent-n')).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: 'Idle' })).getByText('Nothing idle')).toBeTruthy()
   })
 
   it('shows 10 finished rows, then "Show 2 more" expands and "Show less" collapses', () => {
@@ -177,14 +178,6 @@ describe('SessionsCard', () => {
     window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'repos')
     renderCard(Array.from({ length: 12 }, (_, i) => s(`f${i}`, 'finished', { projectDir: '/work/same' })))
     expect(screen.queryByRole('button', { name: /Show/ })).toBeNull()
-  })
-
-  it('notes not-running sessions under the board ended column', () => {
-    window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'board')
-    renderCard([s('a', 'finished'), s('b', 'not-running'), s('c', 'not-running')])
-    const ended = screen.getByRole('region', { name: 'Finished / Failed' })
-    expect(within(ended).getByText('2 not running, in the list')).toBeTruthy()
-    expect(within(ended).queryByText('agent-b')).toBeNull()
   })
 
   it('shows when ended rows ended instead of a running timer, and the exit code', () => {

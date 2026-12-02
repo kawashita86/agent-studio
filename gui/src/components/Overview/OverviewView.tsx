@@ -1,24 +1,28 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { UsageState } from '@shared/usage/types'
 import type { HistoryAgent, WaitingNow } from '@shared/overview/types'
 import { lastHourWaits } from '@shared/overview/waits'
 import type { CountKey } from '@shared/overview/buckets'
 import { computeCounts } from '@shared/overview/status'
+import type { LaneKey } from '@shared/overview/grouping'
 import { useNow, useOverviewSnapshot, type OverviewData } from '@/hooks/useOverview'
 import { useOverviewHistory } from '@/hooks/useOverviewHistory'
 import { useOverviewWaits } from '@/hooks/useOverviewWaits'
-import { ActivityCard } from './ActivityCard'
-import { Card } from './Card'
-import { CountHistory } from './CountHistory'
+import { AwayChip } from './AwayChip'
+import { BoardLayout } from './BoardLayout'
+import { CockpitLayout } from './CockpitLayout'
+import { InboxLayout } from './InboxLayout'
+import { LayoutHint } from './LayoutHint'
+import { LayoutSwitch } from './LayoutSwitch'
 import { projectName } from './format'
 import { lastWaitFrom } from './historyFacts'
+import { effectiveLayout, useElementWidth, useLayoutHint, type OverviewLayout } from './layout'
 import { LimitsBar } from './LimitsBar'
-import { KeyboardHint, NeedsYouPanel } from './NeedsYouPanel'
+import type { OverviewModel } from './overviewModel'
 import { OwnEvents } from './OwnEvents'
 import { SessionDetails } from './SessionDetails'
-import { SessionsCard } from './SessionsCard'
-import { StatusStrip, type StatusFilter } from './StatusStrip'
-import { SinceAwayCard } from './SinceAwayCard'
+import { migrateStoredBoardSegment } from './SessionsCard'
+import type { StatusFilter } from './StatusStrip'
 import { OwnTimeline } from './TimelineBody'
 import { useLastSeen } from './useLastSeen'
 import styles from './OverviewView.module.css'
@@ -39,6 +43,12 @@ interface OverviewViewProps {
   usage?: UsageState | null
   /** Opens the detailed usage report. */
   onOpenUsageReport?: () => void
+  /** The saved layout (`config.overviewLayout`); Inbox when absent. */
+  layout?: OverviewLayout
+  /** Called with the layout the user picked in the header switch (or by the one-time Sessions migration). */
+  onLayoutChange?: (layout: OverviewLayout) => void
+  /** Shortcut of "Show Overview", for the switch tooltips, for example `⌘⇧O`. */
+  layoutShortcut?: string
 }
 
 function readStoredFilter(): string {
@@ -58,7 +68,16 @@ function writeStoredFilter(value: string): void {
   }
 }
 
-export function OverviewView({ onOpenNewAgent, onJumpToAgent, overview, usage, onOpenUsageReport }: OverviewViewProps) {
+export function OverviewView({
+  onOpenNewAgent,
+  onJumpToAgent,
+  overview,
+  usage,
+  onOpenUsageReport,
+  layout = 'inbox',
+  onLayoutChange,
+  layoutShortcut
+}: OverviewViewProps) {
   const own = useOverviewSnapshot(overview !== undefined)
   const { snapshot, loading, error } = overview ?? own
   const now = useNow()
@@ -69,10 +88,24 @@ export function OverviewView({ onOpenNewAgent, onJumpToAgent, overview, usage, o
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [chartKey, setChartKey] = useState<CountKey | null>(null)
   const [statusFilter, setStatusFilter] = useState<StatusFilter | null>(null)
-  const rootRef = useRef<HTMLDivElement>(null)
+  const [root, setRoot] = useState<HTMLDivElement | null>(null)
+  const switchRef = useRef<HTMLDivElement>(null)
+  const [laneFilter, setLaneFilter] = useState<LaneKey | null>(null)
+  const [awayOpen, setAwayOpen] = useState(false)
   const needsRef = useRef<HTMLElement>(null)
   const chartTriggerRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLElement | null>(null)
+
+  const width = useElementWidth(root)
+  const shown = effectiveLayout(layout, width)
+  const hint = useLayoutHint(layout)
+
+  // The Sessions card used to have a Board segment. Someone who chose it gets the Board layout once.
+  const onLayoutChangeRef = useRef(onLayoutChange)
+  onLayoutChangeRef.current = onLayoutChange
+  useEffect(() => {
+    if (migrateStoredBoardSegment()) onLayoutChangeRef.current?.('board')
+  }, [])
 
   const openDetails = useCallback((agentId: string, trigger: HTMLElement | null) => {
     triggerRef.current = trigger
@@ -86,9 +119,9 @@ export function OverviewView({ onOpenNewAgent, onJumpToAgent, overview, usage, o
     const trigger =
       triggerRef.current?.isConnected === true
         ? triggerRef.current
-        : rootRef.current?.querySelector<HTMLElement>(`[data-session-trigger="${agentId}"]`)
+        : root?.querySelector<HTMLElement>(`[data-session-trigger="${agentId}"]`)
     trigger?.focus()
-  }, [selectedId])
+  }, [selectedId, root])
 
   const allSessions = useMemo(() => snapshot?.sessions ?? [], [snapshot])
 
@@ -171,6 +204,8 @@ export function OverviewView({ onOpenNewAgent, onJumpToAgent, overview, usage, o
     (status: StatusFilter) => setStatusFilter((current) => (current === status ? null : status)),
     []
   )
+  const clearStatusFilter = useCallback(() => setStatusFilter(null), [])
+  const toggleLane = useCallback((lane: LaneKey) => setLaneFilter((current) => (current === lane ? null : lane)), [])
 
   const focusNeeds = useCallback(() => {
     const card = needsRef.current
@@ -227,12 +262,67 @@ export function OverviewView({ onOpenNewAgent, onJumpToAgent, overview, usage, o
   const selectedBar = waited?.bars.find((bar) => bar.agentId === selectedId)
   const selectedWaits = selectedBar && waited ? { count: selectedBar.count, ms: selectedBar.ms, from: waited.from } : undefined
 
+  const model: OverviewModel = {
+    sessions,
+    allSessions,
+    counts,
+    now,
+    showProvider: multipleProviders,
+    filter,
+    selectedId,
+    onOpenDetails: openDetails,
+    onJump: jump,
+    needsYou,
+    needsRef,
+    lastWait,
+    focusNeeds,
+    statusFilter,
+    clearStatusFilter,
+    toggleStatusFilter,
+    laneFilter,
+    toggleLane,
+    chartKey,
+    toggleChart,
+    closeChart,
+    historyPoints,
+    historyStarts,
+    agentFilter,
+    history,
+    lastSeen,
+    activity: {
+      points: historyPoints,
+      starts: historyStarts,
+      now,
+      agents: historyAgents ?? NO_AGENTS,
+      agentFilter,
+      ledger,
+      waitingNow,
+      waitsFilter,
+      waited
+    },
+    usage,
+    onOpenUsageReport,
+    awayOpen
+  }
+
   return (
-    <div className={styles.overview} ref={rootRef}>
+    <div className={styles.overview} ref={setRoot} data-layout={shown}>
       <div className={styles.topBar}>
         <h2 className={styles.title}>Overview</h2>
+        {shown === 'board' && (
+          <AwayChip
+            history={history}
+            filter={filter}
+            now={now}
+            awayFrom={lastSeen.visitFrom}
+            open={awayOpen}
+            onToggle={() => setAwayOpen((v) => !v)}
+          />
+        )}
         <div className={styles.spacer} />
-        {usage !== undefined && <LimitsBar state={usage} projectDir={filter} onOpenReport={onOpenUsageReport} />}
+        {usage !== undefined && shown !== 'cockpit' && (
+          <LimitsBar state={usage} projectDir={filter} onOpenReport={onOpenUsageReport} tightestOnly={shown === 'board'} />
+        )}
         <label className={styles.filter}>
           <span className={styles.filterLabel}>Project</span>
           <select
@@ -250,82 +340,25 @@ export function OverviewView({ onOpenNewAgent, onJumpToAgent, overview, usage, o
             ))}
           </select>
         </label>
+        <LayoutSwitch ref={switchRef} layout={layout} onChange={(l) => onLayoutChange?.(l)} shortcut={layoutShortcut} />
       </div>
 
-      <section className={styles.summaryBlock} aria-label="Agent statistics">
-        <StatusStrip
-          counts={counts}
-          filter={statusFilter}
-          onToggleFilter={toggleStatusFilter}
-          onFocusNeeds={focusNeeds}
-          onOpenChart={toggleChart}
-          openChart={chartKey}
+      {hint.visible && (
+        <LayoutHint
+          onTry={() => switchRef.current?.querySelector<HTMLElement>('button[aria-pressed="true"]')?.focus()}
+          onDismiss={hint.dismiss}
         />
-        {chartKey && (
-          <CountHistory
-            key={chartKey}
-            metric={chartKey}
-            points={historyPoints ?? noPoints}
-            starts={historyStarts ?? noPoints}
-            now={now}
-            agentFilter={agentFilter}
-            onClose={closeChart}
-          />
+      )}
+
+      {/* Keyed by the layout shown, so a switch fades the new one in (see .layout). */}
+      <div className={styles.layout} key={shown}>
+        {shown === 'cockpit' ? (
+          <CockpitLayout m={model} />
+        ) : shown === 'board' ? (
+          <BoardLayout m={model} />
+        ) : (
+          <InboxLayout m={model} />
         )}
-      </section>
-
-      <div className={styles.grid}>
-        <Card
-          title="Needs you"
-          area="needs"
-          attention={counts.needsYou > 0}
-          meta={counts.needsYou > 0 ? counts.needsYou : undefined}
-          focusRef={needsRef}
-          actions={needsYou.length > 0 ? <KeyboardHint /> : undefined}
-        >
-          <NeedsYouPanel
-            sessions={needsYou}
-            now={now}
-            showProvider={multipleProviders}
-            onJumpToAgent={jump}
-            onOpenDetails={openDetails}
-            lastWait={lastWait}
-          />
-        </Card>
-
-        <SinceAwayCard
-          history={history}
-          filter={filter}
-          now={now}
-          lastSeen={lastSeen.marker}
-          awayFrom={lastSeen.visitFrom}
-          onClearMarker={lastSeen.clearMarker}
-          onOpenAgent={openDetails}
-          sessions={allSessions}
-        />
-
-        <SessionsCard
-          sessions={sessions}
-          now={now}
-          showProvider={multipleProviders}
-          selectedId={selectedId}
-          onOpenDetails={openDetails}
-          onJumpToAgent={jump}
-          statusFilter={statusFilter}
-          onClearFilter={() => setStatusFilter(null)}
-        />
-
-        <ActivityCard
-          points={historyPoints}
-          starts={historyStarts}
-          now={now}
-          agents={historyAgents ?? NO_AGENTS}
-          agentFilter={agentFilter}
-          ledger={ledger}
-          waitingNow={waitingNow}
-          waitsFilter={waitsFilter}
-          waited={waited}
-        />
       </div>
 
       {selectedId && (

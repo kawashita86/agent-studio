@@ -118,6 +118,7 @@ export const EDITOR_REGISTRY: EditorDefinition[] = [
 // ── Config ───────────────────────────────────────────────────────────────────
 export type ThemeId = 'light' | 'dark' | 'midnight'
 export type ViewMode = 'grid' | 'chat' | 'overview'
+export type OverviewLayout = 'inbox' | 'cockpit' | 'board'
 export type GridColumns = 'auto' | 2 | 3
 /**
  * Terminal shell wrapping mode.
@@ -150,6 +151,8 @@ export interface AppConfig {
   maxAgents: number
   theme: ThemeId
   defaultViewMode: ViewMode
+  /** Layout of the Overview view; unknown stored values count as `inbox`. */
+  overviewLayout: OverviewLayout
   gridColumns: GridColumns
   defaultProjectDir: string
   defaultEditor: EditorId
@@ -221,6 +224,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   maxAgents: 8,
   theme: 'midnight',
   defaultViewMode: 'chat',
+  overviewLayout: 'inbox',
   gridColumns: 'auto',
   defaultProjectDir: '',
   defaultEditor: 'vscode',

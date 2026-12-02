@@ -25,6 +25,7 @@ import {
   type UsageSettings
 } from '@shared/usage/settings'
 import { fuzzyScoreAny } from '../../lib/fuzzy'
+import { OVERVIEW_LAYOUTS, normalizeLayout, type OverviewLayout } from '../Overview/layout'
 import { ShortcutsTab } from './ShortcutsTab'
 import { SkillsTab } from './SkillsTab'
 import { HydraImportTab } from './HydraImportTab'
@@ -32,6 +33,39 @@ import claudeIcon from '../../assets/icons/claude.svg'
 import codexIcon from '../../assets/icons/codex.svg'
 import opencodeIcon from '../../assets/icons/opencode.svg'
 import styles from './SettingsPanel.module.css'
+
+/** A miniature of an Overview layout for the picker. */
+function LayoutThumb({ layout }: { layout: OverviewLayout }) {
+  const common = { className: styles.layoutThumb, viewBox: '0 0 72 44', 'aria-hidden': true as const, focusable: false as const }
+  if (layout === 'inbox')
+    return (
+      <svg {...common}>
+        <rect x="4" y="4" width="64" height="6" rx="2" opacity="0.5" />
+        <rect x="4" y="13" width="64" height="12" rx="2" />
+        <rect x="4" y="28" width="64" height="5" rx="2" opacity="0.5" />
+        <rect x="4" y="36" width="64" height="5" rx="2" opacity="0.5" />
+      </svg>
+    )
+  if (layout === 'cockpit')
+    return (
+      <svg {...common}>
+        <rect x="4" y="4" width="40" height="14" rx="2" />
+        <rect x="4" y="21" width="40" height="19" rx="2" opacity="0.5" />
+        <rect x="47" y="4" width="21" height="8" rx="2" opacity="0.5" />
+        <rect x="47" y="15" width="21" height="11" rx="2" opacity="0.5" />
+        <rect x="47" y="29" width="21" height="11" rx="2" opacity="0.5" />
+      </svg>
+    )
+  return (
+    <svg {...common}>
+      <rect x="4" y="4" width="11" height="36" rx="2" />
+      <rect x="17" y="4" width="11" height="36" rx="2" opacity="0.5" />
+      <rect x="30" y="4" width="11" height="36" rx="2" opacity="0.5" />
+      <rect x="43" y="4" width="11" height="36" rx="2" opacity="0.5" />
+      <rect x="56" y="4" width="12" height="36" rx="2" opacity="0.5" />
+    </svg>
+  )
+}
 
 const PROVIDER_ICONS: Record<ProviderId, string> = { claude: claudeIcon, codex: codexIcon, opencode: opencodeIcon }
 
@@ -48,7 +82,7 @@ type SectionId =
   | 'import'
 
 const SECTIONS: Array<{ id: SectionId; label: string; keywords: string[] }> = [
-  { id: 'appearance', label: 'Appearance', keywords: ['appearance', 'theme', 'color', 'view', 'chat', 'grid', 'sound', 'dark', 'light', 'midnight', 'terracotta', 'modern', 'workspace', 'soft', 'slate', 'overlay', 'split', 'git panel', 'editor panel', 'side loader'] },
+  { id: 'appearance', label: 'Appearance', keywords: ['appearance', 'overview', 'layout', 'inbox', 'cockpit', 'board', 'theme', 'color', 'view', 'chat', 'grid', 'sound', 'dark', 'light', 'midnight', 'terracotta', 'modern', 'workspace', 'soft', 'slate', 'overlay', 'split', 'git panel', 'editor panel', 'side loader'] },
   { id: 'agents', label: 'Agent Defaults', keywords: ['agent', 'provider', 'model', 'claude', 'codex', 'opencode', 'concurrent', 'max', 'yolo', 'project', 'directory'] },
   { id: 'profiles', label: 'Claude Profiles', keywords: ['claude', 'profile', 'account', 'config dir', 'claude_config_dir', 'work', 'project'] },
   { id: 'sessions', label: 'Session Import', keywords: ['session', 'import', 'limit', 'age', 'prefix', 'hidden'] },
@@ -247,6 +281,31 @@ export function SettingsPanel({
                   Grid
                 </button>
               </div>
+            </div>
+
+            <div className={styles.field}>
+              <label className={styles.label} id="overview-layout-label">Overview layout</label>
+              <div className={styles.layoutPicker} role="group" aria-labelledby="overview-layout-label">
+                {OVERVIEW_LAYOUTS.map((l) => {
+                  const active = normalizeLayout(config.overviewLayout) === l.id
+                  return (
+                    <button
+                      key={l.id}
+                      type="button"
+                      className={`${styles.layoutOption} ${active ? styles.themeOptionActive : ''}`}
+                      aria-pressed={active}
+                      onClick={() => onUpdate({ overviewLayout: l.id })}
+                    >
+                      <LayoutThumb layout={l.id} />
+                      <span className={styles.themeName}>{l.label}</span>
+                      <span className={styles.themeDescription}>{l.description}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <p className={styles.hint}>
+                Also in the Overview header and the command palette. Cockpit needs a window about 1100px wide and Board about 820px; narrower windows show Inbox.
+              </p>
             </div>
 
             <div className={styles.field}>

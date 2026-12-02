@@ -5,19 +5,17 @@ import type { OverviewSession } from '@shared/overview/types'
 import { groupByRepo, groupByStatus, type SessionGroup } from '@shared/overview/grouping'
 import { Card, EmptyState } from './Card'
 import { SessionRow, type SessionItemProps } from './SessionRow'
-import { SessionsBoard } from './SessionsBoard'
 import { STATUS_FILTER_LABELS, type StatusFilter } from './StatusStrip'
 import { folderOf, repoOf } from './sessionFacts'
 import styles from './Sessions.module.css'
 
-export type SessionsLayout = 'list' | 'repos' | 'board'
+export type SessionsLayout = 'list' | 'repos'
 
 export const LAYOUT_STORAGE_KEY = 'agentStudio.overview.sessionsLayout'
 
 const LAYOUTS: { id: SessionsLayout; label: string }[] = [
   { id: 'list', label: 'Status' },
-  { id: 'repos', label: 'Repos' },
-  { id: 'board', label: 'Board' }
+  { id: 'repos', label: 'Repos' }
 ]
 
 function readLayout(): SessionsLayout {
@@ -26,6 +24,20 @@ function readLayout(): SessionsLayout {
     return LAYOUTS.some((l) => l.id === stored) ? (stored as SessionsLayout) : 'list'
   } catch {
     return 'list'
+  }
+}
+
+/**
+ * The Sessions card used to have a Board segment; the Board layout of the Overview replaced it.
+ * A stored `board` choice becomes `list`. Returns true when it did, so the caller can move the user to the Board layout.
+ */
+export function migrateStoredBoardSegment(): boolean {
+  try {
+    if (localStorage.getItem(LAYOUT_STORAGE_KEY) !== 'board') return false
+    localStorage.setItem(LAYOUT_STORAGE_KEY, 'list')
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -159,8 +171,6 @@ export function SessionsCard({ sessions: all, selectedId, statusFilter, onClearF
         {statusFilter ? `No ${STATUS_FILTER_LABELS[statusFilter].toLowerCase()} agents` : 'No agents in this project'}
       </EmptyState>
     )
-  } else if (layout === 'board') {
-    body = <SessionsBoard sessions={sessions} selectedId={selectedId} {...rest} />
   } else if (layout === 'repos') {
     body = <Groups groups={repoGroups} repos selectedId={selectedId} {...rest} />
   } else if (statusGroups.length === 0) {

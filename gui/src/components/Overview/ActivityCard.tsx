@@ -21,7 +21,7 @@ const TABS = [
 export type ActivityTab = (typeof TABS)[number]['id']
 const TAB_IDS = TABS.map((t) => t.id)
 
-interface ActivityCardProps {
+export interface ActivityCardProps {
   /** `undefined` until the history arrived. */
   points: HistoryPoint[] | undefined
   starts: HistoryPoint['at'][] | undefined

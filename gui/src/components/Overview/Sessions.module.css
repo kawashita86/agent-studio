@@ -258,8 +258,7 @@
 
 /* Long lists scroll inside the card instead of stretching the page. */
 
-.listWrap,
-.boardWrap {
+.listWrap {
   max-height: min(560px, 65vh);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -405,66 +404,7 @@
   }
 }
 
-/* ── Board ─────────────────────────────────────────────────────────────── */
-
-.boardWrap {
-  container-type: inline-size;
-}
-
-.board {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-3);
-}
-
-@container (max-width: 900px) {
-
-  .board {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@container (max-width: 520px) {
-
-  .board {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.boardColumn {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.boardHeading {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  margin: 0;
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--color-text-secondary);
-}
-
-.boardCount {
-  font-weight: 400;
-  color: var(--color-text-muted);
-  text-transform: none;
-  letter-spacing: 0;
-}
-
-.boardList {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
+/* ── Board cards (Board layout) ────────────────────────────────────────── */
 
 .boardCard {
   display: flex;
@@ -512,20 +452,6 @@
 .boardCard .jump,
 .boardCard .prPill {
   align-self: flex-start;
-}
-
-.boardEmpty,
-.boardMore {
-  margin: 0;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-}
-
-.boardEmpty {
-  padding: var(--space-3) 0;
-  text-align: center;
-  border: 1px dashed var(--color-border-subtle);
-  border-radius: var(--radius-md);
 }
 
 .filterChip {

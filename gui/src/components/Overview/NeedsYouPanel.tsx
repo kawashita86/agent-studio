@@ -23,6 +23,8 @@ interface NeedsYouPanelProps {
   onOpenDetails?: (agentId: string, trigger: HTMLElement | null) => void
   /** Appended to the all-clear line when provided. */
   lastWait?: LastWait
+  /** Narrow host (a Board lane): the actions wrap under the text. */
+  compact?: boolean
 }
 
 export function reasonLabel(reason: WaitingReason | undefined): string {
@@ -308,7 +310,7 @@ function SnoozedItem({
  * A snoozed wait only leaves this list: the Needs you count in the status strip and the tab badge are
  * computed from the snapshot and still include it, so a snooze never hides that something is waiting.
  */
-export function NeedsYouPanel({ sessions, now, showProvider, onJumpToAgent, onOpenDetails, lastWait }: NeedsYouPanelProps) {
+export function NeedsYouPanel({ sessions, now, showProvider, onJumpToAgent, onOpenDetails, lastWait, compact }: NeedsYouPanelProps) {
   const { isSnoozed, snooze, unsnooze, until } = useSnoozes(now)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showSnoozed, setShowSnoozed] = useState(false)
@@ -419,7 +421,7 @@ export function NeedsYouPanel({ sessions, now, showProvider, onJumpToAgent, onOp
   return (
     <>
       {/* The keys act on the list through bubbling; the items are the focus targets. */}
-      <ul className={styles.list} aria-label="Waiting agents" onKeyDown={onKeyDown}>
+      <ul className={`${styles.list} ${compact ? styles.compact : ''}`} aria-label="Waiting agents" onKeyDown={onKeyDown}>
         {active.map((s, index) => (
           <Item
             key={s.agentId}

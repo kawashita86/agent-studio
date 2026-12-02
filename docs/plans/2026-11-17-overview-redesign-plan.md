@@ -85,6 +85,35 @@ Original plan:
 - Then: daemon request `answer_permission { agentId, allow }` that re-checks the prompt is still on
   screen before writing; UI buttons only when detection is confident; otherwise Jump only.
 
+### Step 5 — Three layouts and a layout switch (decided 2026-12-02)
+Review and mockups: https://claude.ai/artifact/69vCvFp5hZik5w9MWxVsk3. All three layouts of the first
+review ship; A stays the default. No feature is dropped in any layout.
+- **Config:** `AppConfig.overviewLayout: 'inbox' | 'cockpit' | 'board'` (serde default `inbox`, unknown
+  values fall back to `inbox`); TS bindings regenerated. One value shared by Settings, the header switch
+  and the palette.
+- **A · Inbox:** as built.
+- **B · Cockpit:** left column Needs you + Sessions (Status | Repos); right rail (≈340px) Limits card
+  (from `LimitsBar` data), "Since you were away" as four compact tiles, compact Activity card with the
+  same three tabs, "Latest" (last 5 events, "All events" opens the full log). Below ~1100px of width it
+  renders A without changing the saved choice.
+- **C · Board:** lanes Needs you · Working · Ready for review · Idle · Done / failed; lane headers carry
+  counts, the status filter and the count-history chart button (replace the status strip). The Needs you
+  lane keeps Allow / Deny, J/K, Enter, D, S; ←/→ move between lanes. Header: tightest limit only, the
+  digest as a chip that opens it. Activity card below the board. Lanes scroll sideways below ~1200px; A
+  below 820px.
+- **Sessions "Board" segment removed** (layout C replaces it); a stored `board` segment choice moves
+  the user to layout C once and the segment falls back to Status.
+- **Switching:** S1 Settings → Appearance "Overview layout" (thumbnail cards like the theme picker);
+  S2 icon switch (three 28px buttons) in the Overview header with tooltip "name + shortcut";
+  S3 palette commands "Overview: Inbox / Cockpit / Board layout" and "Overview: Next layout", and
+  `show-overview` (⌘⇧O) pressed while the Overview is shown moves to the next layout;
+  S6 one-time dismissible "New: Cockpit and Board layouts" hint pointing at the switch.
+  Rejected: pager dots (S4), Auto (S5).
+- **Transition:** 150ms crossfade, none under `prefers-reduced-motion`; selection, details panel and
+  filters survive a switch.
+- Tests: config default/fallback (Rust), layout rendering per choice, switch + palette + ⌘⇧O cycling,
+  board lanes and keyboard, Sessions board migration, fallbacks by width.
+
 ## Done when
 Each step: front-end checks, `cargo fmt --check`, clippy `-D warnings`, `cargo test --workspace` green
 locally, `docs/porting-map.md` updated where Overview modules change. The single PR at the end: CI green
