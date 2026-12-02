@@ -102,6 +102,7 @@ replaced by the defaults.
 | `maxAgents` | `8` | agents with a running process at once (hard limit 10) |
 | `theme` | `"midnight"` | `light`, `dark` or `midnight` |
 | `defaultViewMode` | `"chat"` | view at start: `chat`, `grid`, `overview` |
+| `overviewLayout` | `"inbox"` | Overview layout: `inbox`, `cockpit`, `board` |
 | `gridColumns` | `"auto"` | `auto`, `2` or `3` |
 | `defaultProjectDir` | `""` | preset of the *Directory* field |
 | `defaultEditor` | `"vscode"` | editor preselected in *Open in* |

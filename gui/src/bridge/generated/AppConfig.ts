@@ -2,6 +2,7 @@
 import type { EditorId } from "./EditorId";
 import type { FreeTerminalLifecyclePolicy } from "./FreeTerminalLifecyclePolicy";
 import type { GridColumns } from "./GridColumns";
+import type { OverviewLayout } from "./OverviewLayout";
 import type { PanelDisplayMode } from "./PanelDisplayMode";
 import type { ProviderId } from "./ProviderId";
 import type { TerminalCursorStyle } from "./TerminalCursorStyle";
@@ -14,7 +15,11 @@ import type { ViewMode } from "./ViewMode";
  * Application config (`config.json`). Hydra `AppConfig` plus `checkForUpdates`.
  * Keys of old config files that no longer exist (`prefixKey`, `mouse`, `diffLayout`) are ignored on load.
  */
-export type AppConfig = { schemaVersion: number, defaultProvider: ProviderId, defaultModel: string, globalYolo: boolean, maxAgents: number, theme: ThemeId, defaultViewMode: ViewMode, gridColumns: GridColumns, defaultProjectDir: string, defaultEditor: EditorId, importSessionsOnStartup: boolean, sessionImportLimit: number, sessionMaxAgeDays: number, sessionImportProjectPrefix: string, hiddenSessionIds: Array<string>, 
+export type AppConfig = { schemaVersion: number, defaultProvider: ProviderId, defaultModel: string, globalYolo: boolean, maxAgents: number, theme: ThemeId, defaultViewMode: ViewMode, 
+/**
+ * Layout of the Overview: `inbox` (default), `cockpit` or `board`.
+ */
+overviewLayout: OverviewLayout, gridColumns: GridColumns, defaultProjectDir: string, defaultEditor: EditorId, importSessionsOnStartup: boolean, sessionImportLimit: number, sessionMaxAgeDays: number, sessionImportProjectPrefix: string, hiddenSessionIds: Array<string>, 
 /**
  * Deprecated, kept so old config files round-trip.
  */

@@ -31,6 +31,8 @@ import { RUNNING_PROJECT_ID } from '@shared/types'
 import type { PreflightResult, ViewMode, EditorId } from '@shared/types'
 import { withClaudeProfile } from '@shared/claudeProfiles'
 import {
+  formatKeybinding,
+  getShortcutForCommand,
   matchKeybindingEvent,
   type HydraCommandId
 } from '@shared/keybindings'
@@ -39,6 +41,7 @@ import { useOverviewSnapshot, needsYouCount } from './hooks/useOverview'
 import { useUsageState } from './hooks/useUsage'
 import { useNeedsYouTitle } from './hooks/useNeedsYouTitle'
 import { OverviewView } from './components/Overview/OverviewView'
+import { nextLayout, normalizeLayout, shortcutTitle } from './components/Overview/layout'
 import { ShortcutsOverlay } from './components/Shortcuts/ShortcutsOverlay'
 import styles from './App.module.css'
 
@@ -107,11 +110,19 @@ function writeWorkspaceUiState(state: PersistedWorkspaceUiState): void {
   }
 }
 
+const IS_MAC = /Mac|iPod|iPhone|iPad/.test(navigator.platform)
+
 export default function App() {
   const persistedUi = useMemo(() => readWorkspaceUiState(), [])
   const { config, updateConfig } = useConfig()
   const appearance = useAppearance(config.theme, updateConfig)
   const { keybindings, keybindingsPath } = useKeybindings()
+  const overviewLayout = normalizeLayout(config.overviewLayout)
+  const overviewShortcut = useMemo(() => {
+    const keys = getShortcutForCommand(keybindings, 'show-overview')
+    if (!keys) return undefined
+    return shortcutTitle(formatKeybinding(keys, IS_MAC), IS_MAC)
+  }, [keybindings])
   const { notifications, dismiss: dismissNotification } = useNotifications(config.enableSoundEffects)
   const {
     updateState,
@@ -392,8 +403,22 @@ export default function App() {
           toggleViewMode()
           return true
         case 'show-overview':
+          // Pressed again while the Overview is shown: the next layout.
+          if (viewMode === 'overview') void updateConfig({ overviewLayout: nextLayout(overviewLayout) })
+          else setViewMode('overview')
+          return true
+        case 'overview-layout-inbox':
+        case 'overview-layout-cockpit':
+        case 'overview-layout-board':
+        case 'overview-layout-next': {
+          const target =
+            commandId === 'overview-layout-next'
+              ? nextLayout(overviewLayout)
+              : normalizeLayout(commandId.slice('overview-layout-'.length))
+          void updateConfig({ overviewLayout: target })
           setViewMode('overview')
           return true
+        }
         case 'switch-agent-by-index': {
           if (!argument) return false
           const index = parseInt(argument, 10) - 1
@@ -533,6 +558,7 @@ export default function App() {
       handleRemoveAgent,
       handleRestartAgent,
       keybindingsPath,
+      overviewLayout,
       selectedAgent,
       selectedAgentId,
       setSelectedAgentId,
@@ -540,6 +566,7 @@ export default function App() {
       sidebarCollapsed,
       toggleViewMode,
       toggleYolo,
+      updateConfig,
       updateState.supported,
       viewMode
     ]
@@ -846,6 +873,11 @@ export default function App() {
             />
           ) : renderedViewMode === 'overview' ? (
             <OverviewView
+              layout={overviewLayout}
+              onLayoutChange={(next) => {
+                void updateConfig({ overviewLayout: next })
+              }}
+              layoutShortcut={overviewShortcut}
               overview={overview}
               usage={usage}
               onOpenUsageReport={() => setShowUsageDashboard(true)}

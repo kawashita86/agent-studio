@@ -6,8 +6,16 @@ import {
   type AppConfig,
   type FreeTerminalLayout
 } from '@shared/types'
-import type { OverviewCounts, OverviewSession, OverviewSnapshot, OverviewStatus } from '@shared/overview/types'
+import type {
+  AgentChanges,
+  OverviewCounts,
+  OverviewSession,
+  OverviewSnapshot,
+  OverviewStatus,
+  PermissionPromptInfo
+} from '@shared/overview/types'
 import type { UsageState } from '@shared/usage/types'
+import type { HistoryResponse, OverviewEvent } from '@shared/overview/types'
 import type { AppInfo } from './transport'
 
 export const MOCK_APP_INFO: AppInfo = {
@@ -77,6 +85,13 @@ export function fixtureAgents(): AgentState[] {
       yolo: true
     }),
     agent({
+      id: 'b7c8d9e0',
+      name: 'update-deps',
+      projectDir: '/home/you/projects/website',
+      status: 'running',
+      pid: 4245
+    }),
+    agent({
       id: '0a1b2c3d',
       name: 'migrate-db',
       projectDir: '/home/you/projects/website',
@@ -89,6 +104,15 @@ export function fixtureAgents(): AgentState[] {
   ]
 }
 
+/** Claude agents waiting for a permission, with the dialog the daemon found on their screen (Allow / Deny). */
+const MOCK_PERMISSION_PROMPTS: Record<string, PermissionPromptInfo> = {
+  b7c8d9e0: {
+    id: 'mock-prompt-1',
+    question: 'Do you want to proceed?',
+    summary: 'Bash command\nUpdate the Composer dependencies\ncomposer update --no-interaction'
+  }
+}
+
 const OVERVIEW_STATUS: Record<AgentState['status'], OverviewStatus> = {
   running: 'working',
   idle: 'idle',
@@ -96,11 +120,25 @@ const OVERVIEW_STATUS: Record<AgentState['status'], OverviewStatus> = {
   starting: 'starting'
 }
 
+/** Git change facts for two mock agents: one with a pull request, one with unpushed work. */
+const MOCK_CHANGES: Record<string, AgentChanges> = {
+  e5f6a7b8: {
+    added: 142,
+    removed: 37,
+    files: 6,
+    untracked: 1,
+    ahead: 2,
+    behind: 0,
+    pr: { number: 31, state: 'open', url: 'https://github.com/you/website/pull/31' }
+  },
+  a1b2c3d4: { added: 18, removed: 4, files: 2, untracked: 0, ahead: 1 }
+}
+
 export function overviewSnapshot(agents: AgentState[]): OverviewSnapshot {
   const at = Date.now()
   const sessions: OverviewSession[] = agents.map((a, i) => {
     // Show one "needs you" session so the Overview is not all green.
-    const status: OverviewStatus = a.id === 'c9d0e1f2' ? 'needs-you' : OVERVIEW_STATUS[a.status]
+    const status: OverviewStatus = a.id === 'c9d0e1f2' || a.id === 'b7c8d9e0' ? 'needs-you' : OVERVIEW_STATUS[a.status]
     return {
       agentId: a.id,
       name: a.name,
@@ -114,12 +152,19 @@ export function overviewSnapshot(agents: AgentState[]): OverviewSnapshot {
       statusSince: at - 120_000 * (i + 1),
       ...(status === 'failed' ? { endedAt: at - 300_000, exitCode: 1 } : {}),
       ...(status === 'needs-you'
-        ? { waitingReason: 'permission' as const, waitingText: 'Run `cargo test --workspace`?' }
+        ? {
+            waitingReason: 'permission' as const,
+            waitingText: a.id === 'b7c8d9e0' ? 'Run: composer update' : 'Run `cargo test --workspace`?'
+          }
+        : {}),
+      ...(status === 'needs-you' && a.provider === 'claude' && MOCK_PERMISSION_PROMPTS[a.id]
+        ? { permissionPrompt: MOCK_PERMISSION_PROMPTS[a.id] }
         : {}),
       stale: false,
       pid: a.pid,
       startedAt: a.startedAt ? Date.parse(a.startedAt) : 0,
-      lastOutputAt: Date.parse(a.lastActivityAt)
+      lastOutputAt: Date.parse(a.lastActivityAt),
+      ...(MOCK_CHANGES[a.id] ? { changes: MOCK_CHANGES[a.id] } : {})
     }
   })
   const count = (s: OverviewStatus): number => sessions.filter((x) => x.status === s).length
@@ -137,6 +182,72 @@ export function overviewSnapshot(agents: AgentState[]): OverviewSnapshot {
     longestIdleMs: count('idle') > 0 ? 240_000 : null
   }
   return { at, sessions, counts }
+}
+
+/** Claude plan limits (5h at 42%, weekly at 78%) so the Overview limits bar renders in a plain browser. */
+export function mockUsageState(): UsageState {
+  const now = Date.now()
+  const win = (id: string, kind: 'session' | 'weekly', label: string, usedPercent: number, resetsIn: number) => ({
+    provider: 'claude' as const,
+    account: 'default',
+    id,
+    kind,
+    label,
+    usedPercent,
+    resetsAt: now + resetsIn
+  })
+  return {
+    ...emptyUsageState(),
+    claude: [
+      {
+        account: 'default',
+        configDir: '~/.claude',
+        plan: 'Max',
+        status: 'ok',
+        windows: [
+          win('session', 'session', '5-hour window', 42, 2 * 3_600_000 + 10 * 60_000),
+          win('weekly', 'weekly', 'Weekly', 78, 3 * 86_400_000)
+        ],
+        fetchedAt: now,
+        checkedAt: now
+      }
+    ]
+  }
+}
+
+/** Events of the last hour (2 finished, 1 failed, 2 answered waits, 1 appeared) for the "Since you were away" card. */
+export function mockOverviewHistory(sinceMs: number, agents: AgentState[]): HistoryResponse {
+  const now = Date.now()
+  const min = 60_000
+  const pick = (i: number) => agents[i % Math.max(1, agents.length)]
+  const ev = (i: number, minutesAgo: number, extra: Partial<OverviewEvent>): OverviewEvent => {
+    const a = pick(i)
+    const at = now - minutesAgo * min
+    const kind = extra.kind ?? 'status'
+    return {
+      id: `${a?.id ?? 'mock'}@${at}:${kind}`,
+      at,
+      kind,
+      agentId: a?.id ?? 'mock',
+      name: a?.name ?? 'mock-agent',
+      projectDir: a?.projectDir ?? '/work/mock',
+      ...extra
+    }
+  }
+  const events: OverviewEvent[] =
+    agents.length === 0
+      ? []
+      : [
+          ev(0, 52, { to: 'finished', from: 'working' }),
+          ev(1, 44, { from: 'needs-you', to: 'working', waitedMs: 9 * min }),
+          ev(2, 31, { to: 'failed', from: 'working' }),
+          ev(3, 22, { to: 'finished', from: 'working' }),
+          ev(1, 14, { from: 'needs-you', to: 'working', waitedMs: 5 * min }),
+          ev(4, 6, { kind: 'appeared', to: 'working' })
+        ]
+  const known: HistoryResponse['agents'] = {}
+  for (const e of events) known[e.agentId] = { name: e.name, projectDir: e.projectDir }
+  return { since: sinceMs, startedAt: now - 2 * 3_600_000, starts: [], points: [], events, agents: known }
 }
 
 export function emptyUsageState(): UsageState {

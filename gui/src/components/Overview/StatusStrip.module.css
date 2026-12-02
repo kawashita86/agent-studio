@@ -1,0 +1,124 @@
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--workspace-panel-bg);
+}
+
+.chip[data-pressed='true'] {
+  border-color: var(--color-accent);
+}
+
+.chip[data-attention='true'] {
+  border-color: var(--color-status-starting);
+  background: color-mix(in srgb, var(--color-status-starting) 10%, var(--color-surface));
+}
+
+.main,
+.chartBtn {
+  background: transparent;
+  border: none;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font: inherit;
+}
+
+.main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 7px;
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+
+/* The whole pill lights up, history button included; a gradient layer keeps the attention tint underneath. */
+.chip:hover {
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--color-text-primary) 6%, transparent),
+    color-mix(in srgb, var(--color-text-primary) 6%, transparent)
+  );
+}
+
+.main:focus-visible,
+.chartBtn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* Own dot: vertically centred with the text, no inherited margins. */
+.dot {
+  display: block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0;
+  border-radius: var(--radius-full);
+}
+
+.count {
+  font-size: var(--font-size-lg);
+  line-height: 1;
+  font-weight: var(--font-weight-bold, 700);
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.label {
+  color: var(--color-text-primary);
+}
+
+.chip[data-attention='true'] .count,
+.chip[data-attention='true'] .label {
+  color: var(--color-status-starting);
+}
+
+.detail {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+/* History button: a small icon that shows on hover, focus or while its chart is open. */
+.chartBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  margin-left: -6px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.chip:hover .chartBtn,
+.chip:focus-within .chartBtn,
+.chartBtn:focus-visible,
+.chartBtn[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.chartBtn:hover,
+.chartBtn[aria-expanded='true'] {
+  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chartBtn {
+    transition: none;
+  }
+}
