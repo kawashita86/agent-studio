@@ -343,6 +343,28 @@ pub enum ViewMode {
     Overview,
 }
 
+/// Layout of the Overview view. Unknown values (a newer or hand-edited config) fall back to `Inbox`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+pub enum OverviewLayout {
+    #[default]
+    Inbox,
+    Cockpit,
+    Board,
+}
+
+impl<'de> Deserialize<'de> for OverviewLayout {
+    /// Tolerant: anything but `cockpit` and `board` (also a non-string) is `Inbox`.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(match value.as_str() {
+            Some("cockpit") => Self::Cockpit,
+            Some("board") => Self::Board,
+            _ => Self::Inbox,
+        })
+    }
+}
+
 /// `'auto' | 2 | 3` in JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ts_rs::TS)]
 #[ts(type = "'auto' | 2 | 3")]
@@ -449,6 +471,8 @@ pub struct AppConfig {
     pub max_agents: usize,
     pub theme: ThemeId,
     pub default_view_mode: ViewMode,
+    /// Layout of the Overview: `inbox` (default), `cockpit` or `board`.
+    pub overview_layout: OverviewLayout,
     pub grid_columns: GridColumns,
     pub default_project_dir: String,
     pub default_editor: EditorId,
@@ -513,6 +537,7 @@ impl Default for AppConfig {
             max_agents: 8,
             theme: ThemeId::Midnight,
             default_view_mode: ViewMode::Chat,
+            overview_layout: OverviewLayout::Inbox,
             grid_columns: GridColumns::Auto,
             default_project_dir: String::new(),
             default_editor: EditorId::Vscode,
@@ -586,6 +611,35 @@ mod tests {
         assert_eq!(v["gridColumns"], json!("auto"));
         assert_eq!(v["defaultViewMode"], json!("chat"));
         assert!(v.get("usageDailyTokenBudget").is_none());
+    }
+
+    #[test]
+    fn overview_layout_defaults_and_falls_back_to_inbox() {
+        assert_eq!(AppConfig::default().overview_layout, OverviewLayout::Inbox);
+        let v = serde_json::to_value(AppConfig::default()).unwrap();
+        assert_eq!(v["overviewLayout"], json!("inbox"));
+        let missing: AppConfig = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(missing.overview_layout, OverviewLayout::Inbox);
+        for (text, want) in [
+            ("inbox", OverviewLayout::Inbox),
+            ("cockpit", OverviewLayout::Cockpit),
+            ("board", OverviewLayout::Board),
+            ("kanban", OverviewLayout::Inbox),
+            ("", OverviewLayout::Inbox),
+        ] {
+            let c: AppConfig = serde_json::from_value(json!({ "overviewLayout": text })).unwrap();
+            assert_eq!(c.overview_layout, want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn overview_layout_round_trips() {
+        let c = AppConfig {
+            overview_layout: OverviewLayout::Board,
+            ..AppConfig::default()
+        };
+        let back: AppConfig = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!(back.overview_layout, OverviewLayout::Board);
     }
 
     #[test]

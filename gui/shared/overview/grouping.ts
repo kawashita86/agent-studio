@@ -46,12 +46,27 @@ function sortByStatus(sessions: readonly OverviewSession[]): OverviewSession[] {
 }
 
 /**
- * Groups for the List layout: Working, Idle (non-stale then stale), Finished /
+ * Idle (stale or not) or finished agents with something to review: changed or untracked files,
+ * commits not pushed, or an open or draft pull request. Working, failed, needs-you and
+ * not-running sessions are never ready for review.
+ */
+export function isReadyForReview(s: OverviewSession): boolean {
+  if (s.status !== 'idle' && s.status !== 'finished') return false
+  const c = s.changes
+  if (!c) return false
+  return c.files > 0 || c.untracked > 0 || (c.ahead ?? 0) > 0 || c.pr?.state === 'open' || c.pr?.state === 'draft'
+}
+
+/**
+ * Groups for the List layout: Ready for review (idle or finished agents with changes to look at),
+ * Working, Idle (non-stale then stale), Finished /
  * Failed (failed first), Starting. Sessions that need the user are left out:
  * they are in the Needs you panel. Empty groups are dropped.
  */
 export function groupByStatus(sessions: readonly OverviewSession[]): SessionGroup[] {
-  const sorted = sortByStatus(sessions.filter((s) => s.status !== 'needs-you'))
+  const kept = sessions.filter((s) => s.status !== 'needs-you')
+  const review = sortByStatus(kept.filter(isReadyForReview))
+  const sorted = sortByStatus(kept.filter((s) => !isReadyForReview(s)))
   const defs: { key: string; label: string; ranks: number[]; limit?: number }[] = [
     { key: 'working', label: 'Working', ranks: [1] },
     { key: 'idle', label: 'Idle', ranks: [2, 3] },
@@ -59,7 +74,7 @@ export function groupByStatus(sessions: readonly OverviewSession[]): SessionGrou
     { key: 'not-running', label: 'Not running', ranks: [6], limit: ENDED_GROUP_LIMIT },
     { key: 'starting', label: 'Starting', ranks: [7] }
   ]
-  return defs
+  const groups = defs
     .map((d) => ({
       key: d.key,
       label: d.label,
@@ -67,6 +82,7 @@ export function groupByStatus(sessions: readonly OverviewSession[]): SessionGrou
       ...(d.limit !== undefined ? { limit: d.limit } : {})
     }))
     .filter((g) => g.sessions.length > 0)
+  return review.length > 0 ? [{ key: 'review', label: 'Ready for review', sessions: review }, ...groups] : groups
 }
 
 /**
@@ -94,40 +110,34 @@ export function groupByRepo(
     .map(([label, list]) => ({ key: label, label, sessions: list }))
 }
 
-export interface BoardColumn {
-  key: 'needs-you' | 'working' | 'idle' | 'ended'
+export type LaneKey = 'needs-you' | 'working' | 'review' | 'idle' | 'done'
+
+export interface BoardLane {
+  key: LaneKey
   label: string
-  items: OverviewSession[]
-  /** Sessions in the column that are not shown. */
-  hidden: number
-  /** Total in the column. */
-  total: number
-  /** Idle column only: how many of `total` are stale (they come last). */
+  /** Every session of the lane, in list order. */
+  sessions: OverviewSession[]
+  /** Idle lane only: how many of the sessions are stale (they come last). */
   stale?: number
-  /** Ended column only: not-running sessions, which are left out and only in the list. */
-  notRunning?: number
 }
 
-/** The four Board columns, each capped at `max` cards. */
-export function boardColumns(sessions: readonly OverviewSession[], max = 5): BoardColumn[] {
+/**
+ * The five lanes of the Board layout: Needs you, Working (starting included), Ready for review,
+ * Idle, Done / failed (not-running sessions included). A session is in exactly one lane; ready-for-review
+ * ones leave the Idle and Done lanes. Lanes are always returned, also when empty.
+ */
+export function boardLanes(sessions: readonly OverviewSession[]): BoardLane[] {
   const sorted = sortByStatus(sessions)
-  const column = (
-    key: BoardColumn['key'],
-    label: string,
-    pick: (s: OverviewSession) => boolean
-  ): BoardColumn => {
-    const all = sorted.filter(pick)
-    const items = all.slice(0, max)
-    return { key, label, items, hidden: all.length - items.length, total: all.length }
-  }
-  const idle = column('idle', 'Idle', (s) => s.status === 'idle')
-  idle.stale = sorted.filter((s) => s.status === 'idle' && s.stale).length
-  const ended = column('ended', 'Finished / Failed', (s) => s.status === 'finished' || s.status === 'failed')
-  ended.notRunning = sorted.filter((s) => s.status === 'not-running').length
+  const review = sorted.filter(isReadyForReview)
+  const rest = sorted.filter((s) => !isReadyForReview(s))
+  const lane = (key: LaneKey, label: string, list: OverviewSession[]): BoardLane => ({ key, label, sessions: list })
+  const idle = lane('idle', 'Idle', rest.filter((s) => s.status === 'idle'))
+  idle.stale = idle.sessions.filter((s) => s.stale).length
   return [
-    column('needs-you', 'Needs you', (s) => s.status === 'needs-you'),
-    column('working', 'Working', (s) => s.status === 'working' || s.status === 'starting'),
+    lane('needs-you', 'Needs you', sorted.filter((s) => s.status === 'needs-you')),
+    lane('working', 'Working', rest.filter((s) => s.status === 'working' || s.status === 'starting')),
+    lane('review', 'Ready for review', review),
     idle,
-    ended
+    lane('done', 'Done / failed', rest.filter((s) => s.status === 'finished' || s.status === 'failed' || s.status === 'not-running'))
   ]
 }

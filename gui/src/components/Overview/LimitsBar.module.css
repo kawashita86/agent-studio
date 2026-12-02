@@ -1,0 +1,125 @@
+.root {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-4);
+  /* In the Overview header: one row that gives up width first (shorter bars, then truncated labels). */
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.limit {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+
+.limitLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+
+/* Dimmed (the window is stale or not current): only the label is muted. */
+.limit[data-dimmed='true'] .limitLabel {
+  color: var(--color-text-muted);
+}
+
+.bar {
+  width: 104px;
+  min-width: 48px;
+  height: 6px;
+  /* Shrinks well before the label does. */
+  flex: 0 6 104px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-text-primary) 14%, var(--color-surface));
+  overflow: hidden;
+}
+
+.barFill {
+  height: 100%;
+  background: var(--color-status-running);
+}
+
+.limit[data-severity='warn'] .barFill {
+  background: var(--color-status-starting);
+}
+
+.limit[data-severity='high'] .barFill {
+  background: var(--color-status-error);
+}
+
+.percent {
+  min-width: 3ch;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.tokens {
+  flex: none;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.tokens strong {
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.link {
+  flex: none;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: var(--font-size-xs);
+  color: var(--color-accent);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.link:hover {
+  color: var(--color-accent-hover);
+  text-decoration: underline;
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--color-text-secondary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* The Limits card (Cockpit rail): one full-width bar per window. */
+
+.cardRoot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cardRoot .limit {
+  width: 100%;
+}
+
+.cardRoot .limitLabel {
+  min-width: 7ch;
+}
+
+.cardRoot .bar {
+  flex: 1;
+  width: auto;
+}
+
+/* Narrow Overview: today's tokens stay in the Usage report. */
+@container overview (max-width: 1000px) {
+
+  .root .tokens {
+    display: none;
+  }
+}

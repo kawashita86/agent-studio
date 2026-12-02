@@ -1,7 +1,18 @@
-import type { OverviewSession } from '@shared/overview/types'
+import type { AgentChanges, OverviewSession, PrSummary } from '@shared/overview/types'
 import { isEnded } from '@shared/overview/status'
 import { formatAgo, formatClock, formatDuration } from './format'
-import { agentLabel, branchOf, dotKey, folderOf, quietText, statusLabel } from './sessionFacts'
+import {
+  agentLabel,
+  aheadTitle,
+  branchOf,
+  diffText,
+  dotKey,
+  folderOf,
+  isWebUrl,
+  prLabel,
+  quietText,
+  statusLabel
+} from './sessionFacts'
 import styles from './Sessions.module.css'
 
 export interface SessionItemProps {
@@ -34,26 +45,95 @@ export function Where({ session, hideFolder }: { session: OverviewSession; hideF
   )
 }
 
-export function StatusFact({ session, now }: { session: OverviewSession; now: number }) {
+/** `+142 −37 · 6 files` and `↑2` when commits are not pushed; nothing when nothing changed. */
+export function DiffStat({ changes }: { changes: AgentChanges | undefined }) {
+  const files = diffText(changes)
+  const ahead = aheadTitle(changes)
+  if (!changes || (!files && !ahead)) return null
+  return (
+    <span className={styles.changes} data-testid="changes">
+      {files && (
+        <>
+          <span className={styles.added}>+{changes.added}</span>
+          <span className={styles.removed}>
+            {'\u2212'}
+            {changes.removed}
+          </span>
+          <span className={styles.changesFiles}>
+            {'\u00b7'} {files}
+          </span>
+        </>
+      )}
+      {ahead && (
+        <span className={styles.ahead} title={ahead}>
+          {'\u2191'}
+          {changes.ahead}
+        </span>
+      )}
+    </span>
+  )
+}
+
+/** The pull request of the agent's branch; opens its page in the browser. */
+export function PrPill({ pr }: { pr: PrSummary | undefined }) {
+  if (!pr) return null
+  const open = () => {
+    if (isWebUrl(pr.url)) window.hydra.openExternal(pr.url).catch(() => {})
+  }
+  return (
+    <button
+      type="button"
+      className={`${styles.prPill} ${styles[`pr_${pr.state}`]}`}
+      onClick={open}
+      title={`Open ${pr.url}`}
+      aria-label={`Open ${prLabel(pr)} in the browser`}
+    >
+      {prLabel(pr)}
+    </button>
+  )
+}
+
+/** The status dot, before the agent name. The status is its tooltip and its text for screen readers. */
+export function StatusDot({ session }: { session: OverviewSession }) {
+  const label = statusLabel(session)
+  return (
+    <span className={`${styles.statusDot} ${styles[dotKey(session)]}`} title={label}>
+      <span className="visually-hidden">{label}</span>
+    </span>
+  )
+}
+
+/**
+ * Compact status pill: the time in the state while live (`18m`), `exit 1` and when it ended otherwise.
+ * `withWord` keeps the status word (`Idle 4m`) for places where the group heading does not say it.
+ */
+export function StatusPill({ session, now, withWord }: { session: OverviewSession; now: number; withWord?: boolean }) {
   const quiet = quietText(session, now)
   const ended = isEnded(session.status)
   const endedAt = session.endedAt ?? session.statusSince
+  const word = withWord ? statusLabel(session) : null
+  const tone = session.status === 'working' ? 'green' : session.status === 'failed' ? 'red' : 'neutral'
+  let text: string
+  let ago: string | null = null
+  if (ended) {
+    const agoText = `${session.status === 'not-running' ? 'last active' : 'ended'} ${formatAgo(endedAt, now)}`
+    if (session.status === 'failed' && session.exitCode !== undefined) {
+      text = `exit ${session.exitCode}`
+      ago = agoText
+    } else {
+      text = agoText
+    }
+  } else {
+    text = formatDuration(now - session.statusSince, { compact: true })
+  }
   return (
     <span className={styles.statusCell}>
-      <span className={styles.statusLine}>
-        <span className={`${styles.dot} ${styles[dotKey(session)]}`} aria-hidden="true" />
-        <span className={styles.statusText}>{statusLabel(session)}</span>
-        {session.status === 'failed' && session.exitCode !== undefined && (
-          <span className={styles.duration}>exit {session.exitCode}</span>
-        )}
-        {ended ? (
-          <span className={`${styles.duration} ${styles.endedAgo}`} title={formatClock(endedAt, now)}>
-            {session.status === 'not-running' ? 'last active' : 'ended'} {formatAgo(endedAt, now)}
-          </span>
-        ) : (
-          <span className={styles.duration}>{formatDuration(now - session.statusSince, { compact: true })}</span>
-        )}
-      </span>
+      <span className={`${styles.pill} ${styles[`pill_${tone}`]}`}>{word ? `${word} ${text}` : text}</span>
+      {ago && (
+        <span className={`${styles.duration} ${styles.endedAgo}`} title={formatClock(endedAt, now)}>
+          {ago}
+        </span>
+      )}
       {quiet && (
         <span
           className={styles.quiet}
@@ -73,8 +153,9 @@ export function SessionRow({
   onOpenDetails,
   onJumpToAgent,
   selected,
-  hideFolder
-}: SessionItemProps & { hideFolder?: boolean }) {
+  hideFolder,
+  withWord
+}: SessionItemProps & { hideFolder?: boolean; withWord?: boolean }) {
   return (
     <li className={`${styles.row} ${selected ? styles.selected : ''}`}>
       <button
@@ -84,17 +165,27 @@ export function SessionRow({
         onClick={(e) => onOpenDetails(session.agentId, e.currentTarget)}
         aria-label={`Details of ${session.name}`}
       >
-        <span className={`${styles.cell} ${styles.colName}`} title={session.name}>
-          {session.name}
+        <StatusDot session={session} />
+        <span className={`${styles.cell} ${styles.colName}`}>
+          <span className={styles.name} title={session.name}>
+            {session.name}
+          </span>
+          <span className={styles.colAgent}>{agentLabel(session, showProvider)}</span>
         </span>
-        <span className={`${styles.cell} ${styles.colAgent}`}>{agentLabel(session, showProvider)}</span>
         <span className={`${styles.cell} ${styles.colWhere}`}>
           <Where session={session} hideFolder={hideFolder} />
         </span>
+        <span className={`${styles.cell} ${styles.colChanges}`}>
+          <DiffStat changes={session.changes} />
+        </span>
         <span className={`${styles.cell} ${styles.colStatus}`}>
-          <StatusFact session={session} now={now} />
+          <StatusPill session={session} now={now} withWord={withWord} />
         </span>
       </button>
+      {/* Always present, so the columns of rows with and without a pull request line up. */}
+      <span className={styles.prSlot}>
+        <PrPill pr={session.changes?.pr} />
+      </span>
       <button
         type="button"
         className={styles.jump}

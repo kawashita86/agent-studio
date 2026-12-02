@@ -1,0 +1,177 @@
+.quiet {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.figures {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.figureItem {
+  flex: 1 1 140px;
+  min-width: 0;
+  display: flex;
+}
+
+.figure {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-surface));
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.figure:hover:not(:disabled),
+.figure[aria-expanded='true'] {
+  border-color: var(--color-border);
+  background: color-mix(in srgb, var(--color-text-primary) 10%, var(--color-surface));
+}
+
+.figure:disabled {
+  cursor: default;
+}
+
+.figure:focus-visible,
+.allToggle:focus-visible,
+.agentName:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.count {
+  font-size: 15px;
+  font-weight: var(--font-weight-bold, 700);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.figure[data-zero='true'] .count {
+  color: var(--color-text-muted);
+}
+
+.figure_failed:not([data-zero='true']) .count {
+  color: var(--color-status-error);
+}
+
+.figure_finished:not([data-zero='true']) .count {
+  color: var(--color-status-finished);
+}
+
+.detail {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.agents {
+  list-style: none;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.agent {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-size: var(--font-size-sm);
+}
+
+.agent:last-child {
+  border-bottom: none;
+}
+
+.agentName {
+  padding: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+  text-align: left;
+}
+
+.agentName:hover {
+  text-decoration: underline;
+}
+
+.agentDetail {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.agentTime {
+  margin-left: auto;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.allToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.allToggle:hover,
+.allToggle[aria-expanded='true'] {
+  color: var(--color-text-primary);
+}
+
+.chevron {
+  font-size: var(--font-size-sm);
+}
+
+.log {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+/* Cockpit rail: four small tiles side by side, the count over a one-word label. */
+
+.compact {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.compact .figureItem {
+  flex: 1 1 0;
+}
+
+.compact .figure {
+  align-items: center;
+  padding: 6px 4px;
+  text-align: center;
+}
+
+.compact .count {
+  font-size: var(--font-size-lg);
+}

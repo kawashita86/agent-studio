@@ -15,25 +15,24 @@
   margin-bottom: 20px;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--color-border);
-  flex-wrap: wrap;
+  /* One line: the limits shrink and wrap inside their own group, the title, project filter and layout switch keep their size. */
+  flex-wrap: nowrap;
 }
 
 .title {
+  flex: none;
   margin: 0;
   font-size: 24px;
   font-weight: var(--font-weight-semibold);
 }
 
-.summary {
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-}
-
 .spacer {
   flex: 1;
+  min-width: 0;
 }
 
 .filter {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -51,7 +50,23 @@
   color: var(--color-text-primary);
   font-size: var(--font-size-sm);
   padding: 4px var(--space-2);
-  max-width: 240px;
+  max-width: 180px;
+  text-overflow: ellipsis;
+}
+
+@container overview (max-width: 1000px) {
+
+  .filterLabel {
+    display: none;
+  }
+}
+
+/* Too narrow for one line even with the limits wrapped: let the header wrap. */
+@container overview (max-width: 640px) {
+
+  .topBar {
+    flex-wrap: wrap;
+  }
 }
 
 .select:focus {
@@ -62,54 +77,38 @@
 .grid {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  grid-template-areas: 'usage usage'
-    'needs lastHour'
-    'sessions events'
-    'timeline timeline'
-    'waits waits';
-  gap: var(--space-4);
+  grid-template-areas: 'needs needs'
+    'away away'
+    'sessions sessions'
+    'activity activity';
+  gap: 12px;
 }
 
 @container overview (max-width: 850px) {
 
   .grid {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'usage'
-      'needs'
-      'lastHour'
+    grid-template-areas: 'needs'
+      'away'
       'sessions'
-      'events'
-      'timeline'
-      'waits';
+      'activity';
   }
-}
-
-.usage {
-  grid-area: usage;
 }
 
 .needs {
   grid-area: needs;
 }
 
-.lastHour {
-  grid-area: lastHour;
+.away {
+  grid-area: away;
 }
 
 .sessions {
   grid-area: sessions;
 }
 
-.events {
-  grid-area: events;
-}
-
-.timeline {
-  grid-area: timeline;
-}
-
-.waits {
-  grid-area: waits;
+.activity {
+  grid-area: activity;
 }
 
 .card {
@@ -123,12 +122,23 @@
   min-height: 120px;
 }
 
+/* Sized by its items (or the one-line all-clear), not by a grid row shared with another card. */
+.card.needs,
+.card.away {
+  min-height: 0;
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 .cardHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+  padding: 10px 14px;
   border-bottom: 1px solid var(--color-border-subtle);
 }
 
@@ -137,6 +147,11 @@
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-semibold);
   color: var(--color-text-primary);
+}
+
+.cardTitleExtra {
+  font-weight: var(--font-weight-normal, 400);
+  color: var(--color-text-muted);
 }
 
 .cardHeaderEnd {
@@ -152,7 +167,7 @@
 
 .cardBody {
   flex: 1;
-  padding: var(--space-3) var(--space-4);
+  padding: 10px 14px;
   min-height: 0;
 }
 
@@ -205,44 +220,12 @@
   background: var(--color-action-hover);
 }
 
-.needsBody {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-
-.cardTitleBtn {
-  background: transparent;
-  border: none;
-  padding: 0;
-  font: inherit;
-  text-transform: inherit;
-  letter-spacing: inherit;
-  color: inherit;
-  cursor: pointer;
-  text-decoration: underline dotted;
-  text-underline-offset: 3px;
-}
-
-.cardTitleBtn:hover,
-.cardTitleBtn[aria-expanded='true'] {
-  color: var(--color-text-primary);
-}
-
-.cardTitleBtn:focus-visible {
-  outline: 2px solid var(--color-text-secondary);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-
 .summaryBlock {
   margin-bottom: 16px;
 }
 
 .cardHeader {
-  min-height: 48px;
+  min-height: 44px;
   flex-wrap: wrap;
 }
 
@@ -300,6 +283,27 @@
 
 @media (prefers-reduced-motion: reduce) {
   .attentionDot {
+    animation: none;
+  }
+}
+
+/* A layout switch fades the new layout in. */
+
+.layout {
+  animation: layoutFade 150ms ease-out;
+}
+
+@keyframes layoutFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layout {
     animation: none;
   }
 }

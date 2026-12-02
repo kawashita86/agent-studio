@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OverviewSession } from '@shared/overview/types'
-import { LAYOUT_STORAGE_KEY, SessionsCard } from './SessionsCard'
+import { LAYOUT_STORAGE_KEY, migrateStoredBoardSegment, SessionsCard } from './SessionsCard'
 
 const NOW = 100_000_000
 
@@ -38,6 +38,65 @@ function renderCard(sessions: OverviewSession[], props: { onOpen?: () => void; o
   )
 }
 
+describe('changes in the rows', () => {
+  const openExternal = vi.fn().mockResolvedValue(true)
+  beforeEach(() => {
+    window.localStorage.clear()
+    openExternal.mockClear()
+    window.hydra = { ...window.hydra, openExternal }
+  })
+  afterEach(cleanup)
+
+  const changes = { added: 142, removed: 37, files: 6, untracked: 1, ahead: 2 }
+
+  it('shows the diff, unpushed commits and a PR pill, in a Ready for review group', () => {
+    renderCard([
+      s('a', 'idle', {
+        changes: { ...changes, pr: { number: 31, state: 'open', url: 'https://github.com/o/r/pull/31' } }
+      }),
+      s('b', 'working')
+    ])
+    expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual([
+      'Ready for review1',
+      'Working1'
+    ])
+    const group = screen.getByRole('region', { name: 'Ready for review' })
+    expect(within(group).getByText('+142')).toBeTruthy()
+    expect(within(group).getByText('\u221237')).toBeTruthy()
+    expect(within(group).getByText(/6 files/)).toBeTruthy()
+    expect(within(group).getByTitle('2 commits not pushed').textContent).toBe('\u21912')
+    fireEvent.click(within(group).getByRole('button', { name: 'Open PR #31 open in the browser' }))
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/o/r/pull/31')
+  })
+
+  it('shows nothing when changes are absent or all zero, and singular wording for one', () => {
+    const { container } = renderCard([
+      s('a', 'working'),
+      s('b', 'working', { changes: { added: 0, removed: 0, files: 0, untracked: 0, ahead: 0 } })
+    ])
+    expect(container.querySelector('[data-testid="changes"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Open PR/ })).toBeNull()
+    cleanup()
+    renderCard([s('c', 'working', { changes: { added: 1, removed: 0, files: 1, untracked: 0, ahead: 1 } })])
+    expect(screen.getByText(/1 file$/)).toBeTruthy()
+    expect(screen.getByTitle('1 commit not pushed')).toBeTruthy()
+  })
+
+  it('does not open a PR link that is not a web URL', () => {
+    const pr = { number: 2, state: 'draft' as const, url: 'file:///etc/passwd' }
+    renderCard([s('a', 'working', { changes: { ...changes, pr } })])
+    fireEvent.click(screen.getByRole('button', { name: 'Open PR #2 draft in the browser' }))
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('shows the diff and the PR pill on a row', () => {
+    const pr = { number: 9, state: 'merged' as const, url: 'https://x/9' }
+    renderCard([s('a', 'idle', { changes: { ...changes, pr } })])
+    expect(screen.getByText('+142')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Open PR #9 merged in the browser' })).toBeTruthy()
+  })
+})
+
 describe('SessionsCard', () => {
   beforeEach(() => window.localStorage.clear())
   afterEach(cleanup)
@@ -71,8 +130,21 @@ describe('SessionsCard', () => {
     cleanup()
     renderCard([s('a', 'working')])
     expect(screen.getByRole('button', { name: 'Repos' }).getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
-    expect(window.localStorage.getItem(LAYOUT_STORAGE_KEY)).toBe('board')
+  })
+
+  it('has only the Status and Repos segments (the Board layout of the Overview replaced the Board one)', () => {
+    renderCard([s('a', 'working')])
+    const group = screen.getByRole('group', { name: 'Sessions layout' })
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['Status', 'Repos'])
+  })
+
+  it('falls back to Status for a stored board choice and migrates it once', () => {
+    window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'board')
+    renderCard([s('a', 'working')])
+    expect(screen.getByRole('button', { name: 'Status' }).getAttribute('aria-pressed')).toBe('true')
+    expect(migrateStoredBoardSegment()).toBe(true)
+    expect(window.localStorage.getItem(LAYOUT_STORAGE_KEY)).toBe('list')
+    expect(migrateStoredBoardSegment()).toBe(false)
   })
 
   it('names the worktree folder in Repos only when it differs from the repository', () => {
@@ -84,17 +156,6 @@ describe('SessionsCard', () => {
     expect(screen.getAllByText('a-wt')).toHaveLength(1)
     // Only the group heading says "a": the folder of the main checkout is not repeated.
     expect(screen.getAllByText('a')).toHaveLength(1)
-  })
-
-  it('caps board columns at five cards with a note for the rest', () => {
-    window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'board')
-    const many = Array.from({ length: 7 }, (_, i) => s(`w${i}`, 'working'))
-    renderCard([...many, s('n', 'needs-you')])
-    const working = screen.getByRole('region', { name: 'Working' })
-    expect(within(working).getAllByRole('listitem')).toHaveLength(5)
-    expect(within(working).getByText('and 2 more in the list')).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: 'Needs you' })).getByText('agent-n')).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: 'Idle' })).getByText('Nothing idle')).toBeTruthy()
   })
 
   it('shows 10 finished rows, then "Show 2 more" expands and "Show less" collapses', () => {
@@ -117,14 +178,6 @@ describe('SessionsCard', () => {
     window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'repos')
     renderCard(Array.from({ length: 12 }, (_, i) => s(`f${i}`, 'finished', { projectDir: '/work/same' })))
     expect(screen.queryByRole('button', { name: /Show/ })).toBeNull()
-  })
-
-  it('notes not-running sessions under the board ended column', () => {
-    window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'board')
-    renderCard([s('a', 'finished'), s('b', 'not-running'), s('c', 'not-running')])
-    const ended = screen.getByRole('region', { name: 'Finished / Failed' })
-    expect(within(ended).getByText('2 not running, in the list')).toBeTruthy()
-    expect(within(ended).queryByText('agent-b')).toBeNull()
   })
 
   it('shows when ended rows ended instead of a running timer, and the exit code', () => {

@@ -7,7 +7,8 @@ import {
   MOCK_APP_INFO,
   defaultConfig,
   emptyTerminalLayout,
-  emptyUsageState,
+  mockOverviewHistory,
+  mockUsageState,
   fixtureAgents,
   overviewSnapshot,
   sampleTerminalBuffer,
@@ -86,6 +87,7 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
 
     // Connection state (always connected: there is no daemon)
     getDaemonStatus: () => ({ connected: true }),
+    answerPermission: noop,
     previewHydraImport: () => ({
       dir: '~/.config/Hydra',
       configChanges: [{ key: 'theme', current: 'dark', incoming: 'midnight' }],
@@ -98,23 +100,16 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     // Overview
     getOverview: () => overviewSnapshot(agents),
     getOverviewAgentDetails: () => null,
-    getOverviewHistory: ((sinceMs: number) => ({
-      since: sinceMs,
-      startedAt: Date.now(),
-      starts: [],
-      points: [],
-      events: [],
-      agents: {}
-    })) as Handler,
+    getOverviewHistory: ((sinceMs: number) => mockOverviewHistory(sinceMs, agents)) as Handler,
     getOverviewWaits: () => ({ ledger: { transitions: [], spans: [], starts: [] } }),
 
     // Usage & limits
-    getUsageState: () => emptyUsageState(),
+    getUsageState: () => mockUsageState(),
     getUsageSummary: ((period: UsagePeriod, projectKey?: string) =>
       summarize([], period, new Date(), { projectKey })) as Handler,
     getUsageReport: ((days: number, provider: UsageReportProvider) =>
       buildUsageReport([], { days, provider, now: new Date() })) as Handler,
-    refreshUsage: () => emptyUsageState(),
+    refreshUsage: () => mockUsageState(),
     setUsageVisible: noop,
 
     // Config

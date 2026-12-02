@@ -61,7 +61,7 @@ describe('window.hydra stub (G0)', () => {
     const overview = await api.getOverview()
     expect(overview.counts.total).toBe(overview.sessions.length)
     const usage = await api.getUsageState()
-    expect(usage.claude).toEqual([])
+    expect(usage.claude.map((p) => p.account)).toEqual(['default'])
     expect((await api.getUsageSummary('today')).totalTokens).toBe(0)
     const update = await api.getUpdateState()
     expect(update.available).toBe(false)
