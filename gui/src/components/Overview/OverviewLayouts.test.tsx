@@ -326,12 +326,18 @@ describe('Overview layouts', () => {
   })
 
   describe('hint', () => {
-    it('shows once under the header, focuses the switch, and stays dismissed', async () => {
+    it('"Try them" switches to Cockpit and pulses the switch', async () => {
+      const onLayoutChange = vi.fn()
+      await renderOverview('inbox', { onLayoutChange })
+      fireEvent.click(within(screen.getByRole('note')).getByRole('button', { name: /Try them/ }))
+      expect(onLayoutChange).toHaveBeenCalledWith('cockpit')
+      expect(screen.getByRole('group', { name: 'Overview layout' }).className).toMatch(/pulse/)
+    })
+
+    it('shows once under the header and stays dismissed', async () => {
       await renderOverview('inbox')
       const hint = screen.getByRole('note')
       expect(hint.textContent).toContain('New: Cockpit and Board layouts.')
-      fireEvent.click(within(hint).getByRole('button', { name: /Try them/ }))
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Inbox layout' }))
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss the layouts hint' }))
       expect(screen.queryByRole('note')).toBeNull()
       expect(window.localStorage.getItem(HINT_KEY)).toBe('1')

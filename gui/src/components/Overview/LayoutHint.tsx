@@ -1,7 +1,7 @@
 import styles from './LayoutHint.module.css'
 
 interface LayoutHintProps {
-  /** Moves focus to the layout switch. */
+  /** Opens the Cockpit layout and points at the switch. */
   onTry: () => void
   onDismiss: () => void
 }

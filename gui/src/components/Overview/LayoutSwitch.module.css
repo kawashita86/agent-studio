@@ -36,3 +36,37 @@
   background: var(--color-action-bg);
   color: var(--color-accent-text);
 }
+
+/* After "Try them" in the hint: a short glow that shows where the layouts are switched. */
+.pulse {
+  animation: switch-pulse 0.7s ease-out 3;
+}
+
+@keyframes switch-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 70%, transparent);
+  }
+
+  100% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--color-accent) 0%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  /* No motion: a plain outline for two seconds. */
+  .pulse {
+    outline-offset: 2px;
+    animation: switch-outline 2s step-end 1;
+  }
+}
+
+@keyframes switch-outline {
+  0% {
+    outline: 2px solid var(--color-accent);
+  }
+
+  100% {
+    outline: none;
+  }
+}

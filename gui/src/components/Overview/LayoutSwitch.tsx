@@ -7,6 +7,8 @@ interface LayoutSwitchProps {
   onChange: (layout: OverviewLayout) => void
   /** Shown after the layout name in the tooltip, for example `⌘⇧O`. */
   shortcut?: string
+  /** Bump to make the switch pulse (0 = never pulsed). */
+  pulse?: number
 }
 
 /** Rows (Inbox), split (Cockpit) and columns (Board) as 16px shapes. */
@@ -40,11 +42,18 @@ export function LayoutIcon({ layout }: { layout: OverviewLayout }) {
 
 /** Three icon buttons in the Overview header; the pressed one is the active layout. */
 export const LayoutSwitch = forwardRef<HTMLDivElement, LayoutSwitchProps>(function LayoutSwitch(
-  { layout, onChange, shortcut },
+  { layout, onChange, shortcut, pulse = 0 },
   ref
 ) {
   return (
-    <div ref={ref} className={styles.switch} role="group" aria-label="Overview layout">
+    // A new key replays the pulse animation each time it is bumped.
+    <div
+      key={pulse}
+      ref={ref}
+      className={`${styles.switch} ${pulse > 0 ? styles.pulse : ''}`}
+      role="group"
+      aria-label="Overview layout"
+    >
       {OVERVIEW_LAYOUTS.map((l) => (
         <button
           key={l.id}

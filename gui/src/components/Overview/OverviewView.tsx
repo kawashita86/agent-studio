@@ -90,6 +90,8 @@ export function OverviewView({
   const [statusFilter, setStatusFilter] = useState<StatusFilter | null>(null)
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
   const switchRef = useRef<HTMLDivElement>(null)
+  /** Bumped by the hint's "Try them" to replay the switch's pulse. */
+  const [switchPulse, setSwitchPulse] = useState(0)
   const [laneFilter, setLaneFilter] = useState<LaneKey | null>(null)
   const [awayOpen, setAwayOpen] = useState(false)
   const needsRef = useRef<HTMLElement>(null)
@@ -340,12 +342,23 @@ export function OverviewView({
             ))}
           </select>
         </label>
-        <LayoutSwitch ref={switchRef} layout={layout} onChange={(l) => onLayoutChange?.(l)} shortcut={layoutShortcut} />
+        <LayoutSwitch
+          ref={switchRef}
+          layout={layout}
+          onChange={(l) => onLayoutChange?.(l)}
+          shortcut={layoutShortcut}
+          pulse={switchPulse}
+        />
       </div>
 
       {hint.visible && (
         <LayoutHint
-          onTry={() => switchRef.current?.querySelector<HTMLElement>('button[aria-pressed="true"]')?.focus()}
+          onTry={() => {
+            // Shows Cockpit right away (which also retires the hint) and pulses the switch so it is clear
+            // where to change layouts again.
+            onLayoutChange?.('cockpit')
+            setSwitchPulse((n) => n + 1)
+          }}
           onDismiss={hint.dismiss}
         />
       )}
