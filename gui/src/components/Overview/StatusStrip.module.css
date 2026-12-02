@@ -42,8 +42,12 @@
   white-space: nowrap;
 }
 
-.main:hover {
-  background: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+/* The whole pill lights up, history button included; a gradient layer keeps the attention tint underneath. */
+.chip:hover {
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--color-text-primary) 6%, transparent),
+    color-mix(in srgb, var(--color-text-primary) 6%, transparent)
+  );
 }
 
 .main:focus-visible,
