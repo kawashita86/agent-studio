@@ -2,7 +2,7 @@
 //! names, so adding a variant never changes the encoding of the others. Binary data is base64.
 
 use as_core::agents::providers::PreflightResult;
-use as_core::fs::{DirSuggestion, FileContent, FsEntry, SearchHit};
+use as_core::fs::{DirSuggestion, FileContent, FsEntry, ImageData, SearchHit};
 use as_core::git::{
     GitBranch, GitCommit, GitDiffStats, GitFileContents, GitPrDiff, GitStatus, GitWorktree,
 };
@@ -230,6 +230,11 @@ pub enum Request {
     },
     /// Preview of a project file (size cap, binary placeholder); answers `FileContent`.
     FsReadFile {
+        project_dir: String,
+        path: String,
+    },
+    /// An image of a project (known image extension, size cap), for the Markdown preview; answers `ImageData`.
+    FsReadImage {
         project_dir: String,
         path: String,
     },
@@ -490,6 +495,7 @@ pub enum Response {
     GitPr(Box<GitPrDiff>),
     FsEntries(Vec<FsEntry>),
     FileContent(FileContent),
+    ImageData(ImageData),
     Number(u64),
     SearchHits(Vec<SearchHit>),
     DirSuggestions(Vec<DirSuggestion>),

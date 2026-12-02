@@ -2,7 +2,7 @@
 // plus a polling replacement for Hydra's recursive `fs.watch` (the daemon has no watcher, only `FsMtime`).
 import type { FsDirEntry, FsReadFileResult, FsSearchResult, FsWatchEventPayload } from '@shared/types'
 import type { BridgeContext, MethodGroup } from './context'
-import type { FileContent as ProtoFileContent, FsEntry as ProtoFsEntry, SearchHit as ProtoSearchHit } from './generated'
+import type { FileContent as ProtoFileContent, FsEntry as ProtoFsEntry, ImageData as ProtoImageData, SearchHit as ProtoSearchHit } from './generated'
 
 /** Names Hydra's tree never shows (`IGNORED_NAMES` in Hydra's FileSystemService). */
 const IGNORED_NAMES = new Set([
@@ -241,6 +241,11 @@ export function createFileMethods({ ctx, projectOf, watcher: watcherOptions }: F
       if (content.kind === 'text' && watcher.isWatching(agentId)) void watcher.register(agentId, filePath, false, content.mtimeMs)
       return result
     }) as never,
+    readImage: (async (agentId: string, filePath: string) => {
+      const project_dir = await projectOf(agentId)
+      const image = await ctx.call<ProtoImageData>('fs_read_image', { project_dir, path: toDaemonPath(filePath) }, 'image_data')
+      return `data:${image.mime};base64,${image.dataBase64}`
+    }) as never,
     writeFile: (async (agentId: string, filePath: string, content: string) => {
       const project_dir = await projectOf(agentId)
       await ctx.call('fs_write_file', { project_dir, path: toDaemonPath(filePath), content }, 'ok')
@@ -261,4 +266,4 @@ export function createFileMethods({ ctx, projectOf, watcher: watcherOptions }: F
   return { methods, watcher, dispose: () => watcher.dispose() }
 }
 
-export const FILE_METHODS = ['readDir', 'readFile', 'writeFile', 'searchFiles', 'watchDir', 'unwatchDir'] as const
+export const FILE_METHODS = ['readDir', 'readFile', 'readImage', 'writeFile', 'searchFiles', 'watchDir', 'unwatchDir'] as const

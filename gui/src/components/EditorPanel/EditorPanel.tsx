@@ -214,7 +214,7 @@ export function EditorPanel({
           </div>
         )}
         {showPreview && activeTabPath ? (
-          <MarkdownPreview filePath={activeTabPath} content={activeContent} onOpenFile={onOpenFile} />
+          <MarkdownPreview agentId={agentId} filePath={activeTabPath} content={activeContent} onOpenFile={onOpenFile} />
         ) : (
         <CodeEditor
           filePath={activeTabPath}
@@ -249,7 +249,7 @@ export function EditorPanel({
                 Exit full screen
               </button>
             </div>
-            <MarkdownPreview filePath={activeTabPath} content={activeContent} onOpenFile={onOpenFile} wide />
+            <MarkdownPreview agentId={agentId} filePath={activeTabPath} content={activeContent} onOpenFile={onOpenFile} wide />
           </div>,
           document.body
         )}

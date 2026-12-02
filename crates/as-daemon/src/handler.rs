@@ -351,6 +351,7 @@ pub async fn handle(daemon: &Arc<Daemon>, client: u64, req: Request) -> Reply {
         | Request::GitPrFileDiff { .. }
         | Request::FsReadDir { .. }
         | Request::FsReadFile { .. }
+        | Request::FsReadImage { .. }
         | Request::FsMtime { .. }
         | Request::FsWriteFile { .. }
         | Request::FsListDirs { .. }

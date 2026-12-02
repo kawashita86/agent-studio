@@ -121,6 +121,8 @@ export interface HydraAPI {
   dismissNotification: (id: string) => void
   readDir: (agentId: string, dirPath: string) => Promise<FsDirEntry[]>
   readFile: (agentId: string, filePath: string) => Promise<FsReadFileResult>
+  /** Agent Studio extension: a project image as a `data:` URL (rejects for non-images, escapes and files over 5 MiB). */
+  readImage: (agentId: string, filePath: string) => Promise<string>
   writeFile: (agentId: string, filePath: string, content: string) => Promise<boolean>
   watchDir: (agentId: string) => void
   unwatchDir: (agentId: string) => void
@@ -250,6 +252,7 @@ export function createHydraApi(bridge: Bridge): HydraAPI {
     dismissNotification: (id: string) => bridge.send('dismissNotification', id),
     readDir: (agentId: string, dirPath: string) => bridge.call<FsDirEntry[]>('readDir', agentId, dirPath),
     readFile: (agentId: string, filePath: string) => bridge.call<FsReadFileResult>('readFile', agentId, filePath),
+    readImage: (agentId: string, filePath: string) => bridge.call<string>('readImage', agentId, filePath),
     writeFile: (agentId: string, filePath: string, content: string) => bridge.call<boolean>('writeFile', agentId, filePath, content),
     watchDir: (agentId: string) => bridge.send('watchDir', agentId),
     unwatchDir: (agentId: string) => bridge.send('unwatchDir', agentId),

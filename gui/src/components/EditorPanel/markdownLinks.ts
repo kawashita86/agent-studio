@@ -43,25 +43,50 @@ export function resolveLink(href: string | undefined, currentPath: string): Link
 
   const hashAt = raw.indexOf('#')
   const anchor = hashAt >= 0 ? safeDecode(raw.slice(hashAt + 1)) || null : null
-  const withoutHash = hashAt >= 0 ? raw.slice(0, hashAt) : raw
-  const queryAt = withoutHash.indexOf('?')
-  const pathPart = safeDecode(queryAt >= 0 ? withoutHash.slice(0, queryAt) : withoutHash)
-  if (!pathPart) return anchor ? { kind: 'anchor', id: anchor } : { kind: 'none' }
+  const pathPart = hashAt >= 0 ? raw.slice(0, hashAt) : raw
+  // Only a query / fragment (`?x`, `#id`): nothing to open, at most an anchor of this document.
+  if (!safeDecode(pathPart.split('?')[0]).trim()) return anchor ? { kind: 'anchor', id: anchor } : { kind: 'none' }
+  const resolved = resolveProjectPath(pathPart, currentPath)
+  return resolved ? { kind: 'file', path: resolved, anchor } : { kind: 'none' }
+}
 
-  const baseSegments = pathPart.startsWith('/') ? [] : currentPath.split(/[\\/]/).slice(0, -1)
-  const segments = [...baseSegments]
+/**
+ * Resolves a relative `href` (query and `#fragment` are dropped, percent-escapes decoded) against the folder of
+ * the document at `currentPath`; a leading `/` means the project root. `null` when it is empty or would climb out
+ * of the project.
+ */
+export function resolveProjectPath(href: string, currentPath: string): string | null {
+  let raw = href.trim()
+  const hashAt = raw.indexOf('#')
+  if (hashAt >= 0) raw = raw.slice(0, hashAt)
+  const queryAt = raw.indexOf('?')
+  if (queryAt >= 0) raw = raw.slice(0, queryAt)
+  const pathPart = safeDecode(raw)
+  if (!pathPart) return null
+  const segments = pathPart.startsWith('/') ? [] : currentPath.split(/[\\/]/).slice(0, -1)
   for (const segment of pathPart.split(/[\\/]/)) {
     if (segment === '' || segment === '.') continue
     if (segment === '..') {
       // Never climb out of the project.
-      if (segments.length === 0) return { kind: 'none' }
+      if (segments.length === 0) return null
       segments.pop()
     } else {
       segments.push(segment)
     }
   }
-  if (segments.length === 0) return { kind: 'none' }
-  return { kind: 'file', path: segments.join('/'), anchor }
+  return segments.length === 0 ? null : segments.join('/')
+}
+
+export type ImageSource = { kind: 'direct'; src: string } | { kind: 'project'; path: string } | { kind: 'blocked' }
+
+/** How an image `src` of the document at `currentPath` is loaded: as is, through the daemon, or not at all. */
+export function resolveImageSrc(src: string | undefined, currentPath: string): ImageSource {
+  const raw = (src ?? '').trim()
+  if (!raw) return { kind: 'blocked' }
+  if (isLoadableImageSrc(raw)) return { kind: 'direct', src: raw }
+  if (SCHEME.test(raw) || raw.startsWith('//')) return { kind: 'blocked' }
+  const path = resolveProjectPath(raw, currentPath)
+  return path ? { kind: 'project', path } : { kind: 'blocked' }
 }
 
 /** GitHub-style heading slug, so `[x](#some-heading)` links inside a README work. */

@@ -248,7 +248,8 @@ describe('EditorPanel markdown preview', () => {
       watchDir: vi.fn(),
       unwatchDir: vi.fn(),
       onFsWatchEvent: vi.fn().mockReturnValue(() => undefined),
-      openExternal: vi.fn().mockResolvedValue(true)
+      openExternal: vi.fn().mockResolvedValue(true),
+      readImage: vi.fn()
     }
   })
 
@@ -294,6 +295,59 @@ describe('EditorPanel markdown preview', () => {
     expect(onOpenFile).toHaveBeenCalledWith('docs/guide.md')
     fireEvent.click(screen.getByRole('link', { name: 'site' }))
     expect(window.hydra.openExternal).toHaveBeenCalledWith('https://example.com')
+  })
+
+  it('loads a project-relative image through the daemon, resolved against the document folder', async () => {
+    ;(window.hydra.readImage as ReturnType<typeof vi.fn>).mockResolvedValue('data:image/png;base64,QUJD')
+    renderPanel('docs/README.md', '![shot](img/a.png)')
+    const img = await screen.findByRole('img', { name: 'shot' })
+    expect(img.getAttribute('src')).toBe('data:image/png;base64,QUJD')
+    expect(window.hydra.readImage).toHaveBeenCalledWith('agent-1', 'docs/img/a.png')
+  })
+
+  it('shows a placeholder when the image cannot be read', async () => {
+    ;(window.hydra.readImage as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('too big'))
+    renderPanel('docs/README.md', '![shot](img/a.png)')
+    const placeholder = await screen.findByTitle('docs/img/a.png: too big')
+    expect(placeholder.textContent).toBe('shot')
+    expect(screen.queryByRole('img')).toBeNull()
+  })
+
+  it('keeps a loaded image mounted across re-renders (no reload, no placeholder flash)', async () => {
+    ;(window.hydra.readImage as ReturnType<typeof vi.fn>).mockResolvedValue('data:image/png;base64,QUJD')
+    const panel = (onOpenFile: () => void) => (
+      <EditorPanel
+        agentId="agent-1"
+        projectDir="/project"
+        theme="dark"
+        tabs={[{ path: 'README.md', dirty: false }]}
+        activeTabPath="README.md"
+        fileContents={new Map([['README.md', '![shot](a.png)']])}
+        onOpenFile={onOpenFile}
+        onCloseTab={vi.fn()}
+        onSelectTab={vi.fn()}
+        onContentChange={vi.fn()}
+        onSaveFile={vi.fn()}
+      />
+    )
+    const { rerender } = render(panel(vi.fn()))
+    const img = await screen.findByRole('img', { name: 'shot' })
+    // The parent passes a fresh callback on every render, as App does.
+    rerender(panel(vi.fn()))
+    expect(screen.getByRole('img', { name: 'shot' })).toBe(img)
+    expect(window.hydra.readImage).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives headings GitHub-style ids, numbering duplicates', () => {
+    renderPanel('README.md', '# Getting Started\n\n## Notes\n\n## Notes\n')
+    expect(screen.getByRole('heading', { level: 1 }).id).toBe('getting-started')
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.id)).toEqual(['notes', 'notes-1'])
+  })
+
+  it('does not ask the daemon for remote images', () => {
+    renderPanel('docs/README.md', '![logo](https://example.com/a.png)')
+    expect(screen.getByRole('img', { name: 'logo' }).getAttribute('src')).toBe('https://example.com/a.png')
+    expect(window.hydra.readImage).not.toHaveBeenCalled()
   })
 
   it('opens and closes the full-screen preview (Escape closes it)', () => {

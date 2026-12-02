@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isLoadableImageSrc, isMarkdownPath, resolveLink, slugify } from './markdownLinks'
+import { isLoadableImageSrc, isMarkdownPath, resolveImageSrc, resolveLink, resolveProjectPath, slugify } from './markdownLinks'
 
 describe('isMarkdownPath', () => {
   it('recognises markdown extensions case-insensitively', () => {
@@ -65,5 +65,37 @@ describe('isLoadableImageSrc', () => {
     expect(isLoadableImageSrc('data:image/png;base64,AAAA')).toBe(true)
     expect(isLoadableImageSrc('docs/screenshot.png')).toBe(false)
     expect(isLoadableImageSrc(undefined)).toBe(false)
+  })
+})
+
+describe('resolveProjectPath', () => {
+  it('resolves against the document folder, strips query and fragment, decodes', () => {
+    expect(resolveProjectPath('img/a b.png?raw=1#x', 'docs/README.md')).toBe('docs/img/a b.png')
+    expect(resolveProjectPath('../shot%20.png', 'docs/README.md')).toBe('shot .png')
+  })
+
+  it('treats a leading slash as the project root and refuses to escape or to be empty', () => {
+    expect(resolveProjectPath('/assets/a.png', 'a/b/c.md')).toBe('assets/a.png')
+    expect(resolveProjectPath('../../a.png', 'docs/README.md')).toBeNull()
+    expect(resolveProjectPath('', 'README.md')).toBeNull()
+    expect(resolveProjectPath('#x', 'README.md')).toBeNull()
+  })
+})
+
+describe('resolveImageSrc', () => {
+  it('loads remote and data images as is', () => {
+    expect(resolveImageSrc('https://x.dev/a.png', 'README.md')).toEqual({ kind: 'direct', src: 'https://x.dev/a.png' })
+    expect(resolveImageSrc('data:image/png;base64,AAAA', 'README.md')).toEqual({ kind: 'direct', src: 'data:image/png;base64,AAAA' })
+  })
+
+  it('resolves relative paths against the document', () => {
+    expect(resolveImageSrc('shot.png', 'docs/README.md')).toEqual({ kind: 'project', path: 'docs/shot.png' })
+    expect(resolveImageSrc('/shot.png', 'docs/README.md')).toEqual({ kind: 'project', path: 'shot.png' })
+  })
+
+  it('blocks other schemes, protocol-relative, escaping and empty sources', () => {
+    for (const src of ['file:///etc/passwd', 'javascript:x', '//evil.example/a.png', '../../a.png', '', undefined]) {
+      expect(resolveImageSrc(src, 'docs/README.md')).toEqual({ kind: 'blocked' })
+    }
   })
 })

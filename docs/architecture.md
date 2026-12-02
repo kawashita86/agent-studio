@@ -146,7 +146,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     `GitCreateBranch`, `GitFileContents`, `GitWorktreeCreate`/`GitWorktreeRemove`, `GitPrFetch`/`GitPrFileDiff` (read-only `gh`).
     `GIT_TERMINAL_PROMPT=0`, timeouts (30 s, 60 s for push/gh), mutations serialized per repository root. A folder that is not a
     repository answers an empty `GitStatus { is_repo: false }`; a missing `git`/`gh` is an error text the panel shows.
-  * *files*: `FsReadDir`, `FsReadFile` (1 MiB cap, binary and too-large placeholders), `FsMtime` (the viewers poll it every second;
+  * *files*: `FsReadDir`, `FsReadFile` (1 MiB cap, binary and too-large placeholders), `FsReadImage` (png/jpg/gif/webp/svg/avif/bmp/ico only, 5 MiB cap, same path checks; answers `ImageData` with base64 bytes for the Markdown preview), `FsMtime` (the viewers poll it every second;
     there is no watcher; the GUI's `watchDir` is a poller over it), `FsWriteFile` (GUI editor save: same escape checks as the reads plus
     a dangling or escaping symlink is refused, parent must exist, a directory is an error, 5 MiB cap, `util::write_atomic` and the old
     permissions kept; answers `Ok`), `FsListDirs` (folders matching a typed absolute path or `~`, for the New Agent dialog; not confined to a
