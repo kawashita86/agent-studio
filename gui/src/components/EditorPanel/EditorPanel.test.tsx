@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // Mock Monaco editor (heavy dependency)
 vi.mock('@monaco-editor/react', () => ({
@@ -234,5 +234,79 @@ describe('EditorPanel filter', () => {
       expect(window.hydra.searchFiles).toHaveBeenCalledWith('agent-1', 'utils', 100)
       expect(screen.getByText('utils.ts')).toBeTruthy()
     })
+  })
+})
+
+describe('EditorPanel markdown preview', () => {
+  afterEach(cleanup)
+
+  beforeEach(() => {
+    window.hydra = {
+      ...window.hydra,
+      readDir: vi.fn().mockResolvedValue([]),
+      searchFiles: vi.fn().mockResolvedValue([]),
+      watchDir: vi.fn(),
+      unwatchDir: vi.fn(),
+      onFsWatchEvent: vi.fn().mockReturnValue(() => undefined),
+      openExternal: vi.fn().mockResolvedValue(true)
+    }
+  })
+
+  const renderPanel = (path: string, content: string, onOpenFile = vi.fn()) =>
+    render(
+      <EditorPanel
+        agentId="agent-1"
+        projectDir="/project"
+        theme="dark"
+        tabs={[{ path, dirty: false }]}
+        activeTabPath={path}
+        fileContents={new Map([[path, content]])}
+        onOpenFile={onOpenFile}
+        onCloseTab={vi.fn()}
+        onSelectTab={vi.fn()}
+        onContentChange={vi.fn()}
+        onSaveFile={vi.fn()}
+      />
+    )
+
+  const DOC = '# Title\n\nSee [guide](guide.md), [site](https://example.com) and [below](#details).\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Details\n'
+
+  it('renders a .md file as a preview by default, with GFM tables', () => {
+    renderPanel('docs/README.md', DOC)
+    expect(screen.getByRole('heading', { level: 1, name: 'Title' })).toBeTruthy()
+    expect(screen.getByRole('table')).toBeTruthy()
+    expect(screen.queryByTestId('mock-editor')).toBeNull()
+  })
+
+  it('switches between preview and raw', async () => {
+    renderPanel('docs/README.md', DOC)
+    fireEvent.click(screen.getByRole('button', { name: 'Raw' }))
+    expect(await screen.findByTestId('mock-editor')).toBeTruthy()
+    expect(screen.queryByTestId('markdown-preview')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(screen.getByTestId('markdown-preview')).toBeTruthy()
+  })
+
+  it('routes links: project files open in the editor, web links go to the browser', () => {
+    const onOpenFile = vi.fn()
+    renderPanel('docs/README.md', DOC, onOpenFile)
+    fireEvent.click(screen.getByRole('link', { name: 'guide' }))
+    expect(onOpenFile).toHaveBeenCalledWith('docs/guide.md')
+    fireEvent.click(screen.getByRole('link', { name: 'site' }))
+    expect(window.hydra.openExternal).toHaveBeenCalledWith('https://example.com')
+  })
+
+  it('opens and closes the full-screen preview (Escape closes it)', () => {
+    renderPanel('docs/README.md', DOC)
+    fireEvent.click(screen.getByRole('button', { name: /Full screen/ }))
+    expect(screen.getByRole('dialog', { name: 'Markdown preview' })).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps the plain editor for other files', async () => {
+    renderPanel('src/app.ts', 'const a = 1')
+    expect(screen.queryByRole('button', { name: 'Raw' })).toBeNull()
+    expect(await screen.findByTestId('mock-editor')).toBeTruthy()
   })
 })
