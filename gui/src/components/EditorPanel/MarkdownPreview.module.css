@@ -191,3 +191,52 @@
   color: var(--color-text-muted);
   font-size: 0.85em;
 }
+
+.mermaid {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 1em;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.mermaidLoading {
+  margin: 0 0 1em;
+  padding: 12px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text-muted);
+  font-size: 0.9em;
+}
+
+.mermaidError {
+  margin: 0 0 1em;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-status-error);
+  border-radius: var(--radius-md);
+}
+
+.mermaidErrorTitle {
+  font-weight: var(--font-weight-semibold);
+}
+
+.mermaidErrorMessage {
+  margin: 4px 0 8px;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  white-space: pre-wrap;
+}
+
+.mermaidError pre {
+  margin: 0;
+}

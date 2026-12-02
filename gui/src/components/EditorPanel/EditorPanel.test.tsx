@@ -16,6 +16,15 @@ vi.mock('@monaco-editor/react', () => ({
 }))
 
 vi.mock('../../lib/monacoSetup', () => ({}))
+
+const mermaidMock = vi.hoisted(() => ({
+  initialize: vi.fn(),
+  render: vi.fn(async (_id: string, code: string) => {
+    if (code.includes('broken')) throw new Error('Parse error on line 1')
+    return { svg: `<svg data-testid="mermaid-svg"><text>${code.length}</text></svg>` }
+  })
+}))
+vi.mock('mermaid', () => ({ default: mermaidMock }))
 vi.mock('../../lib/monacoThemes', () => ({
   THEME_MAP: {
     dark: { name: 'hydra-dark', data: {} },
@@ -348,6 +357,22 @@ describe('EditorPanel markdown preview', () => {
     renderPanel('docs/README.md', '![logo](https://example.com/a.png)')
     expect(screen.getByRole('img', { name: 'logo' }).getAttribute('src')).toBe('https://example.com/a.png')
     expect(window.hydra.readImage).not.toHaveBeenCalled()
+  })
+
+  it('draws ```mermaid blocks as diagrams with the theme of the app', async () => {
+    renderPanel('README.md', '# Flow\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n```js\nconst a = 1\n```\n')
+    expect(await screen.findByTestId('mermaid-svg')).toBeTruthy()
+    expect(mermaidMock.render).toHaveBeenCalledWith(expect.stringMatching(/^mermaid-/), 'flowchart LR\n  A --> B')
+    expect(mermaidMock.initialize).toHaveBeenCalledWith(expect.objectContaining({ securityLevel: 'strict', theme: 'dark' }))
+    // Other fenced blocks stay code.
+    expect(screen.getByText('const a = 1')).toBeTruthy()
+  })
+
+  it('shows the source and the error when a mermaid block does not parse', async () => {
+    renderPanel('README.md', '```mermaid\nbroken\n```\n')
+    expect(await screen.findByText('Mermaid diagram could not be rendered')).toBeTruthy()
+    expect(screen.getByText('Parse error on line 1')).toBeTruthy()
+    expect(screen.getByText('broken')).toBeTruthy()
   })
 
   it('opens and closes the full-screen preview (Escape closes it)', () => {

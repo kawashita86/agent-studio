@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { MermaidDiagram } from './MermaidDiagram'
 import { resolveImageSrc, resolveLink, slugify } from './markdownLinks'
 import styles from './MarkdownPreview.module.css'
 
@@ -12,6 +13,8 @@ interface MarkdownPreviewProps {
   content: string
   /** Opens another project file, e.g. `[guide](docs/guide.md)`. */
   onOpenFile: (path: string) => void
+  /** App theme name, so diagrams match light/dark. */
+  theme: string
   /** Wider reading column, used by the full-screen view. */
   wide?: boolean
 }
@@ -56,12 +59,21 @@ function rehypeHeadingIds() {
   }
 }
 
+/** Source of a fenced ```mermaid block (`<pre><code class="language-mermaid">`), `null` for any other `<pre>`. */
+function mermaidSource(pre: HastNode | undefined): string | null {
+  const code = pre?.children?.find((child) => child.type === 'element')
+  if (code?.tagName !== 'code') return null
+  const className = code.properties?.className
+  const classes = Array.isArray(className) ? className : typeof className === 'string' ? className.split(' ') : []
+  return classes.includes('language-mermaid') ? hastText(code).replace(/\n$/, '') : null
+}
+
 function hastText(node: HastNode): string {
   if (node.type === 'text') return node.value ?? ''
   return (node.children ?? []).map(hastText).join('')
 }
 
-export function MarkdownPreview({ agentId, filePath, content, onOpenFile, wide = false }: MarkdownPreviewProps) {
+export function MarkdownPreview({ agentId, filePath, content, onOpenFile, theme, wide = false }: MarkdownPreviewProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   // The caller usually passes a fresh lambda: keep the latest in a ref so the renderers below stay stable.
   const onOpenFileRef = useRef(onOpenFile)
@@ -111,6 +123,11 @@ export function MarkdownPreview({ agentId, filePath, content, onOpenFile, wide =
           {children}
         </a>
       ),
+      pre: ({ children, node, ...rest }) => {
+        const mermaid = mermaidSource(node as HastNode | undefined)
+        if (mermaid !== null) return <MermaidDiagram code={mermaid} theme={theme} />
+        return <pre {...rest}>{children}</pre>
+      },
       img: ({ src, alt, node: _node, ...rest }) => {
         const source = resolveImageSrc(src, filePath)
         if (source.kind === 'direct') return <img {...rest} src={source.src} alt={alt ?? ''} loading="lazy" />
@@ -120,7 +137,7 @@ export function MarkdownPreview({ agentId, filePath, content, onOpenFile, wide =
         return <ImagePlaceholder label={alt || src || 'image'} title={src} />
       }
     }),
-    [filePath, loadImage, loadedImage]
+    [filePath, loadImage, loadedImage, theme]
   )
 
   return (
