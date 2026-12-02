@@ -180,6 +180,7 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     // File system (editor panel)
     readDir: () => [],
     readFile: () => Promise.reject(new Error('File access is not wired yet (G2)')),
+    readImage: () => Promise.reject(new Error('File access is not wired yet (G2)')),
     writeFile: resolveFalse,
     watchDir: noop,
     unwatchDir: noop,

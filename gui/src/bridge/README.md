@@ -171,6 +171,7 @@ before the new process writes; `useAgents` drops its copy of the screen, so the 
 | `getDaemonStatus()` / `onDaemonStatus(cb)` | `{ connected, error? }`; drives the "Connecting to the daemon..." / "Daemon not reachable" banner (`components/Daemon`) |
 | `answerPermission(agentId, promptId, allow)` | Allow or deny the permission dialog `promptId` (`OverviewSession.permissionPrompt.id`) of a Claude agent: the daemon re-reads the agent's screen and writes the answer key only when that dialog is still showing, else rejects with "The prompt changed; open the agent to answer it". Used by the Overview's Allow / Deny |
 | `previewHydraImport(dir?)` / `applyHydraImport(dir?)` | `PreviewHydraImport` / `ApplyHydraImport` (`hydraImportApi.ts`): what importing Hydra's config and agents would change, then the merge; `dir` overrides Hydra's data folder. Used by Settings > Import from Hydra |
+| `readImage(agentId, path)` | `FsReadImage` (`filesApi.ts`): a project image (png/jpg/gif/webp/svg/avif/bmp/ico, max 5 MiB, same path checks as `readFile`) as a `data:<mime>;base64,...` URL; rejects otherwise. Used by the Markdown preview for project-relative images |
 | `onAgentsChanged(cb)` | the agent list changed elsewhere (CLI/TUI/MCP) or the connection came back: `useAgents` reloads the list |
 | `onAgentRestarted(cb)` | `{ agentId }`: a new process replaced the agent's old one; `useAgents` clears the agent's output (G2b) |
 | `AppUpdateState.upgradeHint` | field, not a method: the daemon's "how to upgrade" sentence (G2b) |

@@ -28,6 +28,8 @@ pub enum FsError {
     TooLarge(usize, usize),
     #[error("{0} is a directory")]
     IsDirectory(String),
+    #[error("{0} is not a supported image")]
+    NotAnImage(String),
 }
 
 /// Largest content `write_file` accepts (what the editor can hold; far below the protocol's frame limit).
@@ -58,6 +60,18 @@ pub enum FileContent {
     Binary { size: u64 },
     #[serde(rename_all = "camelCase")]
     TooLarge { size: u64 },
+}
+
+/// Largest image `read_image` returns (it travels base64-encoded in one protocol frame).
+pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+
+/// An image of the project, ready to be used as a `data:` URL by the front end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageData {
+    pub mime: String,
+    pub data_base64: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -188,6 +202,44 @@ pub fn read_file(root: &Path, rel: &str, max_bytes: u64) -> Result<FileContent, 
         truncated: false,
         size,
         mtime_ms: mtime_ms(&meta),
+    })
+}
+
+/// MIME type of an image file name (case-insensitive extension allowlist), `None` for anything else.
+fn image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        _ => return None,
+    })
+}
+
+/// Read an image of the project for the Markdown preview. Same path protections as [`read_file`]; only a
+/// known image extension is served, and files above [`MAX_IMAGE_BYTES`] are refused.
+pub fn read_image(root: &Path, rel: &str) -> Result<ImageData, FsError> {
+    use base64::Engine as _;
+    let p = resolve_safe(root, rel)?;
+    let mime = image_mime(&p).ok_or_else(|| FsError::NotAnImage(rel.to_string()))?;
+    let meta = std::fs::metadata(&p).map_err(|e| io_err(&p, e))?;
+    if meta.is_dir() {
+        return Err(FsError::IsDirectory(rel.to_string()));
+    }
+    let size = meta.len();
+    if size > MAX_IMAGE_BYTES {
+        return Err(FsError::TooLarge(size as usize, MAX_IMAGE_BYTES as usize));
+    }
+    let bytes = std::fs::read(&p).map_err(|e| io_err(&p, e))?;
+    Ok(ImageData {
+        mime: mime.to_string(),
+        data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        size,
     })
 }
 
@@ -420,6 +472,54 @@ mod tests {
         assert!(!all.contains(&".git".to_string()));
         let sub = list_dir(d.path(), "src", false).unwrap();
         assert_eq!(sub[0].path, "src/deep");
+    }
+
+    #[test]
+    fn reads_images_with_mime_and_roundtrip() {
+        use base64::Engine as _;
+        let d = fixture();
+        let bytes = [0x89u8, b'P', b'N', b'G', 0, 1, 2, 255];
+        std::fs::write(d.path().join("src/logo.png"), bytes).unwrap();
+        std::fs::write(d.path().join("UP.JPG"), [1u8, 2]).unwrap();
+        let img = read_image(d.path(), "src/logo.png").unwrap();
+        assert_eq!((img.mime.as_str(), img.size), ("image/png", 8));
+        let back = base64::engine::general_purpose::STANDARD
+            .decode(&img.data_base64)
+            .unwrap();
+        assert_eq!(back, bytes);
+        assert_eq!(read_image(d.path(), "UP.JPG").unwrap().mime, "image/jpeg");
+    }
+
+    #[test]
+    fn refuses_non_images_escapes_oversize_and_directories() {
+        let d = fixture();
+        assert!(matches!(
+            read_image(d.path(), "README.md"),
+            Err(FsError::NotAnImage(_))
+        ));
+        assert!(matches!(
+            read_image(d.path(), "../x.png"),
+            Err(FsError::OutsideProject(_))
+        ));
+        let abs = std::env::temp_dir().join("x.png");
+        assert!(matches!(
+            read_image(d.path(), &abs.to_string_lossy()),
+            Err(FsError::OutsideProject(_))
+        ));
+        std::fs::write(
+            d.path().join("big.png"),
+            vec![0u8; MAX_IMAGE_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert!(matches!(
+            read_image(d.path(), "big.png"),
+            Err(FsError::TooLarge(..))
+        ));
+        std::fs::create_dir(d.path().join("dir.png")).unwrap();
+        assert!(matches!(
+            read_image(d.path(), "dir.png"),
+            Err(FsError::IsDirectory(_))
+        ));
     }
 
     #[test]

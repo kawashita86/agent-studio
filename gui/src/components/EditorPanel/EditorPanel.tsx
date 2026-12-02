@@ -1,10 +1,13 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
+import { createPortal } from 'react-dom'
 import { FileTree } from './FileTree'
 import { PierreFileTree } from './PierreFileTree'
 import { FileTreeFilterResults } from './FileTreeFilterResults'
 import { useFeatureFlag } from '../../lib/featureFlags'
 import { TabBar } from './TabBar'
 import { CodeEditor } from './CodeEditor'
+import { MarkdownPreview } from './MarkdownPreview'
+import { isMarkdownPath } from './markdownLinks'
 import type { EditorTab } from './TabBar'
 import type { FsSearchResult } from '@shared/types'
 import styles from './EditorPanel.module.css'
@@ -105,6 +108,26 @@ export function EditorPanel({
   )
 
   const activeContent = activeTabPath ? fileContents.get(activeTabPath) ?? '' : ''
+  const isMarkdown = isMarkdownPath(activeTabPath)
+
+  // Markdown files open rendered; the choice sticks for the session so switching between .md tabs keeps it.
+  const [markdownView, setMarkdownView] = useState<'preview' | 'raw'>('preview')
+  const [previewFullscreen, setPreviewFullscreen] = useState(false)
+  const showPreview = isMarkdown && markdownView === 'preview'
+  const fullscreenOpen = showPreview && previewFullscreen
+
+  useEffect(() => {
+    if (!fullscreenOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      // Capture phase + stop: Escape leaves full screen only, it must not also close the editor overlay.
+      e.preventDefault()
+      e.stopPropagation()
+      setPreviewFullscreen(false)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [fullscreenOpen])
 
   const showFilterResults = filterQuery.trim().length > 0
 
@@ -157,6 +180,42 @@ export function EditorPanel({
           onSelectTab={onSelectTab}
           onCloseTab={onCloseTab}
         />
+        {isMarkdown && activeTabPath && (
+          <div className={styles.markdownBar}>
+            <div className={styles.segmented} role="group" aria-label="Markdown view">
+              <button
+                type="button"
+                className={`${styles.segment} ${markdownView === 'preview' ? styles.segmentActive : ''}`}
+                aria-pressed={markdownView === 'preview'}
+                onClick={() => setMarkdownView('preview')}
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                className={`${styles.segment} ${markdownView === 'raw' ? styles.segmentActive : ''}`}
+                aria-pressed={markdownView === 'raw'}
+                onClick={() => setMarkdownView('raw')}
+              >
+                Raw
+              </button>
+            </div>
+            {showPreview && (
+              <button
+                type="button"
+                className={styles.barButton}
+                onClick={() => setPreviewFullscreen(true)}
+                title="Full screen preview (Esc to exit)"
+              >
+                <ExpandIcon />
+                Full screen
+              </button>
+            )}
+          </div>
+        )}
+        {showPreview && activeTabPath ? (
+          <MarkdownPreview agentId={agentId} theme={theme} filePath={activeTabPath} content={activeContent} onOpenFile={onOpenFile} />
+        ) : (
         <CodeEditor
           filePath={activeTabPath}
           content={activeContent}
@@ -168,7 +227,48 @@ export function EditorPanel({
             if (activeTabPath) onSaveFile(activeTabPath)
           }}
         />
+        )}
       </div>
+
+      {fullscreenOpen &&
+        activeTabPath &&
+        createPortal(
+          <div className={styles.fullscreen} role="dialog" aria-modal="true" aria-label="Markdown preview">
+            <div className={styles.fullscreenHeader}>
+              <span className={styles.fullscreenTitle} title={activeTabPath}>
+                {activeTabPath}
+              </span>
+              <button
+                type="button"
+                className={styles.barButton}
+                onClick={() => setPreviewFullscreen(false)}
+                title="Exit full screen (Esc)"
+                autoFocus
+              >
+                <CollapseIcon />
+                Exit full screen
+              </button>
+            </div>
+            <MarkdownPreview agentId={agentId} theme={theme} filePath={activeTabPath} content={activeContent} onOpenFile={onOpenFile} wide />
+          </div>,
+          document.body
+        )}
     </div>
+  )
+}
+
+function ExpandIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden>
+      <path d="M1.5 4.5v-3h3M10.5 4.5v-3h-3M1.5 7.5v3h3M10.5 7.5v3h-3" />
+    </svg>
+  )
+}
+
+function CollapseIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden>
+      <path d="M4.5 1.5v3h-3M7.5 1.5v3h3M4.5 10.5v-3h-3M7.5 10.5v-3h3" />
+    </svg>
   )
 }

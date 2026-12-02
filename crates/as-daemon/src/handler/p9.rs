@@ -156,6 +156,10 @@ pub async fn handle(daemon: &Arc<Daemon>, client: u64, req: Request) -> Reply {
                 .map(Response::FileContent)
                 .map_err(|e| e.to_string())
         }
+        Request::FsReadImage { project_dir, path } => {
+            let image = blocking(move || fs::read_image(Path::new(&project_dir), &path)).await?;
+            image.map(Response::ImageData).map_err(|e| e.to_string())
+        }
         Request::FsMtime { project_dir, path } => {
             let m = blocking(move || fs::file_mtime_ms(Path::new(&project_dir), &path)).await?;
             m.map(Response::Number).map_err(|e| e.to_string())
