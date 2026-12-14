@@ -91,6 +91,11 @@ pub struct Daemon {
     pub skills: as_core::skills::SkillScanOptions,
     /// Hydra's data dir when not the default (tests).
     pub hydra_dir: Option<std::path::PathBuf>,
+    /// MCP manager: where the agent CLIs keep their MCP config, whether the CLIs themselves are asked
+    /// during health checks, and the last health report per project.
+    pub mcp_configs: as_core::mcp::McpScanOptions,
+    pub mcp_cli_checks: bool,
+    pub mcp_health: Mutex<std::collections::HashMap<String, as_core::mcp::McpHealthReport>>,
     /// The MCP server (P8) once started, or why it did not.
     pub mcp: Mutex<Option<McpServer>>,
     pub mcp_error: Mutex<Option<String>>,
@@ -221,6 +226,11 @@ impl Daemon {
                 .skills
                 .unwrap_or_else(as_core::skills::SkillScanOptions::from_env),
             hydra_dir: options.hydra_dir,
+            mcp_cli_checks: options.mcp_configs.is_none(),
+            mcp_configs: options
+                .mcp_configs
+                .unwrap_or_else(as_core::mcp::McpScanOptions::from_env),
+            mcp_health: Mutex::new(std::collections::HashMap::new()),
             mcp: Mutex::new(None),
             mcp_error: Mutex::new(None),
             overview_kick: Notify::new(),

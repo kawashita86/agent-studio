@@ -586,3 +586,30 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - Prompts can be rare: user allow rules or auto mode skip them. To force one for testing, start Claude with
   `--settings '{"permissions":{"ask":["Bash(mkdir:*)"]}}'` (an `ask` rule overrides auto mode for that command).
 - Codex and OpenCode are not covered (Jump only).
+
+## MCP manager: writing the agent CLIs' config files (2026-12-14)
+
+- **`~/.claude.json` is rewritten by every running Claude** (counters, project state). Never cache it: the MCP writer reads each file
+  right before changing it, edits only the keys it owns (CST edit, the rest of the file byte-for-byte), writes a temp file and renames
+  it, and keeps a backup per change (`<data>/mcp-backups/`). A Claude that writes after us can still drop our change if it had the
+  file in memory; the view re-reads after every change, so the user sees it.
+- `jsonc-parser`'s CST needs the `serde_json` feature for `to_serde_value`; with `cst` alone the method does not exist.
+- OpenCode has two layouts: V1 `mcp.<name>` with `enabled`, V2 `mcp.servers.<name>` with `disabled` and tool rules in
+  `permissions`. Detect per file (`is_v2`), never mix them in one file. OpenCode env references are `{env:NAME}`, Claude's `${NAME}`.
+- Codex and OpenCode cannot use legacy SSE servers: copying one there is refused with a warning, not written.
+- **Do not start project servers automatically.** A cloned repository can define any command in `.mcp.json` / `.codex/config.toml` /
+  `opencode.json`; the automatic health check skips Claude project servers that are pending or rejected and project stdio servers of
+  Codex/OpenCode (shown as "not checked", started only by "Test"). Kill the whole process group after a probe (`npx` spawns `node`).
+- `claude mcp list` has no JSON output; parse `name: target - status` (split on the first `: ` and the last ` - `). It takes ~2 s per
+  profile and starts the servers itself; run it with `CLAUDE_CONFIG_DIR` removed for the default profile (the daemon may inherit one).
+  Its status wins for Claude entries (it holds the OAuth tokens) and it is the only source of claude.ai connectors.
+- Building `as-gui` on a machine with Homebrew on PATH: Homebrew's `pkg-config` does not see the system `dbus-1.pc`; use
+  `PKG_CONFIG=/usr/bin/pkg-config cargo build`.
+- Labels riding ~2px high in WebKitGTK (Linux) buttons, selects, pills and tabs: without Roboto, `Helvetica` resolves to Nimbus Sans,
+  whose line gap (200/1000) puts the line box below the capitals. `--font-ui` now lists `'Liberation Sans'` before Helvetica
+  (Arial metrics, centers). An `@font-face { src: local(...); ascent-override }` wrapper does not work there: WebKitGTK rejects
+  `local()` for it (NetworkError). Next to icons/dots also use `text-box: trim-both cap alphabetic` on the text span. Check the
+  real engine, not Chrome: render the page off-screen with PyGObject WebKit2 (`WEBKIT_DISABLE_DMABUF_RENDERER=1`).
+- Native `<select>` in WebKitGTK draws the GTK theme's arrow and box; `global.css` sets `appearance: none` plus our own chevron
+  (with `!important` on the background image/position and `padding-right`, because component rules use `background`/`padding`
+  shorthands). Give a select the same `height`/`padding`/`line-height` as the button or input it sits next to.

@@ -12,7 +12,8 @@ export function ViewSwitcher({ viewMode, onSelect, needsYouCount = 0 }: ViewSwit
   const tabs: { mode: ViewMode; label: string; icon: JSX.Element }[] = [
     { mode: 'chat', label: 'Chat', icon: <ChatIcon /> },
     { mode: 'grid', label: 'Grid', icon: <GridIcon /> },
-    { mode: 'overview', label: 'Overview', icon: <OverviewIcon /> }
+    { mode: 'overview', label: 'Overview', icon: <OverviewIcon /> },
+    { mode: 'mcp', label: 'MCP', icon: <McpIcon /> }
   ]
   return (
     <div className={styles.switcher} role="tablist">
@@ -30,7 +31,7 @@ export function ViewSwitcher({ viewMode, onSelect, needsYouCount = 0 }: ViewSwit
           }
         >
           {tab.icon}
-          {tab.label}
+          <span className={styles.label}>{tab.label}</span>
           {badge > 0 && (
             <span className={styles.badge} aria-hidden="true">
               {badge > 99 ? '99+' : badge}
@@ -69,6 +70,16 @@ function OverviewIcon() {
       <line x1="10" y1="20" x2="10" y2="4" />
       <line x1="16" y1="20" x2="16" y2="14" />
       <line x1="22" y1="20" x2="2" y2="20" />
+    </svg>
+  )
+}
+
+function McpIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 2v6M15 2v6" />
+      <path d="M6 8h12v4a6 6 0 0 1-12 0z" />
+      <path d="M12 18v4" />
     </svg>
   )
 }

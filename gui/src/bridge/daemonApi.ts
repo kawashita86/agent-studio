@@ -17,6 +17,7 @@ import { NATIVE_METHODS, createNativeMethods, type NativeDeps } from './nativeAp
 import { HEADLESS_CHANNELS, HEADLESS_METHODS, createHeadlessMethods } from './headlessApi'
 import { SKILL_METHODS, createSkillMethods } from './skillsApi'
 import { HYDRA_IMPORT_METHODS, createHydraImportMethods } from './hydraImportApi'
+import { MCP_METHODS, createMcpMethods } from './mcpApi'
 import { UPDATE_CHANNELS, UPDATE_METHODS, createUpdateMethods } from './updatesApi'
 import { DIAGNOSTICS_METHODS, createDiagnosticsMethods } from './diagnosticsApi'
 import { KEYBINDINGS_FILE, KEYBINDING_CHANNELS, KEYBINDING_METHODS, createKeybindingMethods } from './keybindingsApi'
@@ -55,7 +56,8 @@ export const WIRED_METHODS = [
   'refreshUsage', 'setUsageVisible', 'getConfig', 'setConfig', 'getKeybindingsPath', 'getConfigPath',
   'toggleGlobalYolo', 'listClaudeProfiles', 'listClaudeSessions', 'listProviderModels', 'getMcpServerStatus',
   'dismissNotification', 'getDaemonStatus', 'answerPermission', ...GIT_METHODS, ...FILE_METHODS, ...TERMINAL_METHODS, ...NATIVE_METHODS,
-  ...HEADLESS_METHODS, ...SKILL_METHODS, ...UPDATE_METHODS, ...DIAGNOSTICS_METHODS, ...KEYBINDING_METHODS, ...QUIT_METHODS, ...HYDRA_IMPORT_METHODS
+  ...HEADLESS_METHODS, ...SKILL_METHODS, ...UPDATE_METHODS, ...DIAGNOSTICS_METHODS, ...KEYBINDING_METHODS, ...QUIT_METHODS, ...HYDRA_IMPORT_METHODS,
+  ...MCP_METHODS
 ] as const
 
 /** The `on*` channels this layer emits from daemon events (the remaining `on*` channels are the P11 remote-control ones and never fire). */
@@ -132,7 +134,8 @@ export function createDaemonTransport(options: DaemonTransportOptions): DaemonTr
     createDiagnosticsMethods({ ctx, reveal: (path) => Promise.resolve(native.methods.openPath(path as never)) }),
     keybindings,
     createQuitMethods(ctx),
-    createHydraImportMethods(ctx)
+    createHydraImportMethods(ctx),
+    createMcpMethods(ctx)
   ]
 
   const streams = createAgentStreams({

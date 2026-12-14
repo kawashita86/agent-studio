@@ -1,0 +1,84 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-overlay, rgba(0, 0, 0, 0.5));
+  backdrop-filter: blur(3px);
+}
+
+.panel {
+  width: min(440px, 90vw);
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.body {
+  margin-top: var(--space-2);
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-base);
+  color: var(--color-text-secondary);
+}
+
+.body p {
+  margin: 0 0 var(--space-2);
+}
+
+.body code {
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+
+.cancel,
+.confirm,
+.danger {
+  padding: 7px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-weight: var(--font-weight-medium);
+}
+
+.cancel {
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+}
+
+.cancel:hover {
+  background: var(--color-surface-hover);
+}
+
+.confirm {
+  border-color: transparent;
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+}
+
+.danger {
+  border-color: transparent;
+  background: var(--color-status-error);
+  color: var(--color-text-inverse);
+}
+
+.confirm:hover,
+.danger:hover {
+  filter: brightness(1.08);
+}

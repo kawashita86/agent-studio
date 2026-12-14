@@ -84,6 +84,9 @@ fn options(backend: &FakePtyBackend) -> DaemonOptions {
             claude_config_dirs: Vec::new(),
             home: std::env::temp_dir().join("as-test-no-home"),
         }),
+        mcp_configs: Some(as_core::mcp::McpScanOptions::under(
+            &std::env::temp_dir().join("as-test-no-home"),
+        )),
         hydra_dir: None,
     }
 }

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { WIRED_CHANNELS, WIRED_METHODS } from './daemonApi'
+import { MCP_METHODS } from './mcpApi'
 
 describe('bridge README', () => {
   it('lists exactly the methods the daemon layer answers as "wired"', () => {
@@ -15,6 +16,7 @@ describe('bridge README', () => {
     implemented.delete('previewHydraImport')
     implemented.delete('applyHydraImport')
     implemented.delete('readImage')
+    for (const m of MCP_METHODS) implemented.delete(m)
     expect([...wired].sort()).toEqual([...implemented].sort())
     // After G2b only the deferred remote-control methods (P11) are stubs.
     const stubs = rows.filter((r) => r[4] === 'stub').map((r) => r[1]).sort()

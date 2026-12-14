@@ -15,6 +15,7 @@ import {
   upToDateState
 } from './fixtures'
 import type { AppInfo, HydraEvent, HydraRequest, Transport } from './transport'
+import { createMcpMock } from './mcpMock'
 
 export interface MockTransport extends Transport {
   /** Test/dev hook: deliver an event to subscribers as the daemon would. */
@@ -96,6 +97,7 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
       warnings: ['1 agent(s) already exist or could not be read and will be skipped']
     }),
     applyHydraImport: () => ({ configKeysApplied: 1, agentsAdded: [], warnings: [] }),
+    ...(createMcpMock() as Record<string, Handler>),
 
     // Overview
     getOverview: () => overviewSnapshot(agents),

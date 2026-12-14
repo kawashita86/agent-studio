@@ -48,7 +48,19 @@ import type {
   FreeTerminalLayout
 } from '@shared/types'
 import type { Bridge } from './bridge'
-import type { ImportPreview, ImportReport } from './generated'
+import type {
+  ImportPreview,
+  ImportReport,
+  McpApplied,
+  McpDraft,
+  McpHealth,
+  McpHealthReport,
+  McpInventory,
+  McpLoginResult,
+  McpOp,
+  McpPlan
+} from './generated'
+import type { McpTestRequest } from './mcpApi'
 
 export interface HydraAPI {
   preflight: (provider?: ProviderId) => Promise<PreflightResult>
@@ -175,6 +187,21 @@ export interface HydraAPI {
   previewHydraImport: (dir?: string) => Promise<ImportPreview>
   /** Merge Hydra's config and agents into this app's; resolves with what was applied. */
   applyHydraImport: (dir?: string) => Promise<ImportReport>
+  /** MCP servers of Claude Code, Codex and OpenCode (project/local scopes for `projectDir`); literal secrets come masked. */
+  mcpInventory: (projectDir?: string) => Promise<McpInventory>
+  /** Check every server (the daemon keeps the result a few minutes unless `force`). */
+  mcpCheckHealth: (projectDir?: string, force?: boolean) => Promise<McpHealthReport>
+  /** Check one server (`entryId`) or a server not saved yet (`draft`). */
+  mcpTestServer: (req: McpTestRequest) => Promise<McpHealth>
+  /** Servers recognised in pasted text (CLI commands, JSON, TOML, URLs). */
+  mcpParseSnippet: (text: string) => Promise<McpDraft[]>
+  /** What an MCP change would write, without writing. */
+  mcpPlan: (op: McpOp) => Promise<McpPlan>
+  /** Write an MCP change (each file is backed up first; `mcpUndo(changeId)` puts them back). */
+  mcpApply: (op: McpOp) => Promise<McpApplied>
+  mcpUndo: (changeId: string) => Promise<void>
+  /** Run the CLI's own sign-in for a server (opens the browser; resolves when it finishes). */
+  mcpLogin: (entryId: string, projectDir?: string) => Promise<McpLoginResult>
   /** The agent list changed (created/removed/renamed by any client, or the connection was re-established): reload it. */
   onAgentsChanged: (callback: () => void) => () => void
   /** A new process replaced the agent's old one (restart, YOLO/model switch, by any client): drop the copy of its screen. */
@@ -301,6 +328,14 @@ export function createHydraApi(bridge: Bridge): HydraAPI {
     answerPermission: (agentId: string, promptId: string, allow: boolean) => bridge.call<void>('answerPermission', agentId, promptId, allow),
     previewHydraImport: (dir?: string) => bridge.call<ImportPreview>('previewHydraImport', dir),
     applyHydraImport: (dir?: string) => bridge.call<ImportReport>('applyHydraImport', dir),
+    mcpInventory: (projectDir?: string) => bridge.call<McpInventory>('mcpInventory', projectDir),
+    mcpCheckHealth: (projectDir?: string, force?: boolean) => bridge.call<McpHealthReport>('mcpCheckHealth', projectDir, force),
+    mcpTestServer: (req: McpTestRequest) => bridge.call<McpHealth>('mcpTestServer', req),
+    mcpParseSnippet: (text: string) => bridge.call<McpDraft[]>('mcpParseSnippet', text),
+    mcpPlan: (op: McpOp) => bridge.call<McpPlan>('mcpPlan', op),
+    mcpApply: (op: McpOp) => bridge.call<McpApplied>('mcpApply', op),
+    mcpUndo: (changeId: string) => bridge.call<void>('mcpUndo', changeId),
+    mcpLogin: (entryId: string, projectDir?: string) => bridge.call<McpLoginResult>('mcpLogin', entryId, projectDir),
     onDaemonStatus: (callback: (status: { connected: boolean; error?: string }) => void) => bridge.subscribe('onDaemonStatus', callback),
     onAgentsChanged: (callback: () => void) => bridge.subscribe('onAgentsChanged', callback),
     onAgentRestarted: (callback: (payload: { agentId: string }) => void) => bridge.subscribe('onAgentRestarted', callback),

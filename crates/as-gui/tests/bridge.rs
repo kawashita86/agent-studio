@@ -58,6 +58,9 @@ fn options(backend: &FakePtyBackend) -> DaemonOptions {
             ..Default::default()
         },
         skills: None,
+        mcp_configs: Some(as_core::mcp::McpScanOptions::under(
+            &std::env::temp_dir().join("as-test-no-home"),
+        )),
         hydra_dir: None,
     }
 }

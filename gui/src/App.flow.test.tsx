@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import type { AgentState, AppConfig, PreflightResult, ViewMode } from '@shared/types'
@@ -459,6 +459,10 @@ describe('App flow behavior', () => {
 
     render(<App />)
     fireEvent.click(screen.getByText('remove-imported'))
+    // Removing asks first; nothing changes until the user confirms.
+    const dialog = await screen.findByRole('alertdialog')
+    expect(mockUpdateConfig).not.toHaveBeenCalledWith(expect.objectContaining({ hiddenSessionIds: ['session-hidden-01'] }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
 
     await waitFor(() => {
       expect(mockUpdateConfig).toHaveBeenCalledWith(
@@ -467,6 +471,19 @@ describe('App flow behavior', () => {
         })
       )
     })
+  })
+
+  it('cancelling the remove question keeps the session', async () => {
+    currentConfig = { ...baseConfig, defaultViewMode: 'grid', hiddenSessionIds: [] }
+    currentViewMode = 'grid'
+    setupViewModeMock()
+    mockUseAgents.mockReturnValue(buildAgentsState('session-hidden-01'))
+    render(<App />)
+    fireEvent.click(screen.getByText('remove-imported'))
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(mockUpdateConfig).not.toHaveBeenCalledWith(expect.objectContaining({ hiddenSessionIds: ['session-hidden-01'] }))
   })
 
   it('switches to the Overview and back to Chat', async () => {

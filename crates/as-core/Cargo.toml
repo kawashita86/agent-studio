@@ -31,6 +31,8 @@ tracing = "0.1.44"
 uuid = { version = "1.29.0", features = ["v4"] }
 vt100 = "0.18.1"
 which = "8.0.6"
+jsonc-parser = { version = "0.34.2", features = ["cst", "serde", "serde_json"] }
+toml_edit = "0.25"
 
 [dev-dependencies]
 pretty_assertions = "1.4.1"

@@ -8,7 +8,10 @@
   color-scheme: light;
 
   /* Typography */
-  --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  /* 'Liberation Sans' before Helvetica: on Linux, Helvetica resolves to Nimbus Sans, whose metrics (hhea 729/271 + gap 200) put
+     the line box 0.13em below the capitals, so in WebKitGTK every label rides ~2px high in buttons, selects and next to icons.
+     Liberation Sans (Arial metrics, shipped by nearly every distro) centers them. macOS/Windows match earlier entries. */
+  --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Liberation Sans', Helvetica, Arial, sans-serif;
   --font-mono: 'SF Mono', 'Menlo', 'Monaco', 'Cascadia Code', 'Courier New', monospace;
   --font-size-xs: 11px;
   --font-size-sm: 12px;

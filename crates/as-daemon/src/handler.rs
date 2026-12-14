@@ -10,6 +10,7 @@ use as_proto::{DaemonStatus, HelloInfo, ProviderPreflight, Request, Response};
 
 use crate::services::Daemon;
 
+mod mcp_manager;
 mod p9;
 
 type Reply = Result<Response, String>;
@@ -391,6 +392,14 @@ pub async fn handle(daemon: &Arc<Daemon>, client: u64, req: Request) -> Reply {
         | Request::ExportDiagnostics
         | Request::GetGuiKeybindings
         | Request::CreateGuiKeybindingsFile { .. }) => p9::handle(daemon, client, req).await,
+        req @ (Request::McpInventory { .. }
+        | Request::McpCheckHealth { .. }
+        | Request::McpTestServer { .. }
+        | Request::McpParseSnippet { .. }
+        | Request::McpPlan(_)
+        | Request::McpApply(_)
+        | Request::McpUndo { .. }
+        | Request::McpLogin { .. }) => mcp_manager::handle(daemon, req).await,
         Request::GetUpdateState => Ok(Response::UpdateState(Box::new(daemon.update_state()))),
         Request::CheckForUpdates => Ok(Response::UpdateState(Box::new(
             daemon.check_updates().await,

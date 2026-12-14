@@ -312,7 +312,7 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 | `usage-alerts.json` | usage alerts already sent (key + when it stops mattering) |
 | `manager-workspace/` | cwd of the MCP manager agent (`.mcp.json` with the bearer token, `CLAUDE.md`, `.claude/settings.local.json`); rewritten at every daemon start |
 
-## External files read (never written, except skill toggles)
+## External files read (never written, except skill toggles and the MCP manager)
 
 | Path | Used for |
 |------|----------|
@@ -321,12 +321,17 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 | `~/.claude*/.credentials.json` / macOS keychain (`security`) | OAuth token for the plan-limits endpoint (read-only, never refreshed, never logged) |
 | `~/.codex/{sessions,archived_sessions}/**/rollout-*.jsonl` (`$CODEX_HOME`) | Codex session catalog (P4) + usage (tokens and passive limits) |
 | `~/.claude/settings.json`, `~/.claude/plugins`, `~/.codex/skills` | skills tab |
+| `~/.claude*/.claude.json` (`mcpServers`, `projects[dir].{mcpServers,disabledMcpServers,enabledMcpjsonServers,disabledMcpjsonServers}`), `~/.claude*/settings.json` (`permissions.deny` `mcp__<server>__<tool>`), `<project>/.mcp.json`, Claude plugin `.mcp.json` / `plugin.json`; `$CODEX_HOME/config.toml` + `<project>/.codex/config.toml` (`[mcp_servers.*]`); `~/.config/opencode/opencode.json(c)` + `<project>/opencode.json(c)` / `.opencode/` (`mcp`, V1 and V2 layouts) | MCP view (`as_core::mcp`). **Written** only by an explicit change in that view: surgical edits (comments and key order kept: `jsonc-parser` CST, `toml_edit`), atomic rename, a copy of every file first in `<data>/mcp-backups/<change id>/` (last 30 kept, `McpUndo` restores). Literal secrets are masked before anything reaches the GUI |
 
 ## Network access
 
 Only two outgoing requests exist, both from the daemon with a short timeout: the Claude plan limits
 (`api.anthropic.com/api/oauth/usage`, with the user's own OAuth token, opt-out `usage.*`) and the update check
 (`api.github.com/.../releases/latest`, no credential, opt-out `checkForUpdates: false`). Agents talk to their providers on their own.
+The MCP view's health check (only while that view is open, or on "Test") connects to the MCP servers the user configured, exactly as
+the agent CLIs would (`rmcp` client: stdio servers are started with the configured command and environment, HTTP servers are reached
+with the configured headers), and runs `claude mcp list` per Claude profile. It never starts a server the user has not accepted
+(Claude project servers pending or rejected, Codex/OpenCode project stdio servers) unless "Test" is pressed on that server.
 
 ## Startup dialogs of Claude
 

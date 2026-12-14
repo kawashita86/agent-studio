@@ -79,6 +79,10 @@ impl Paths {
     pub fn usage_alerts_file(&self) -> PathBuf {
         self.root.join("usage-alerts.json")
     }
+    /// Copies of the agent CLIs' config files taken before each MCP change (for undo).
+    pub fn mcp_backups_dir(&self) -> PathBuf {
+        self.root.join("mcp-backups")
+    }
     pub fn manager_workspace_dir(&self) -> PathBuf {
         self.root.join("manager-workspace")
     }
