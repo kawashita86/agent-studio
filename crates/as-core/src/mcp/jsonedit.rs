@@ -194,7 +194,12 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-            write_atomic(&p, "{\"a\":1}\n").unwrap();
+        }
+        // The replace runs on every OS; only the permission check is Unix-only.
+        write_atomic(&p, "{\"a\":1}\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
