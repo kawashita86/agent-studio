@@ -1,6 +1,7 @@
 export type HydraCommandId =
   | 'toggle-view'
   | 'show-overview'
+  | 'show-mcp'
   | 'overview-layout-inbox'
   | 'overview-layout-cockpit'
   | 'overview-layout-board'
@@ -53,6 +54,7 @@ export interface KeybindingMatch {
 const COMMAND_DEFINITIONS = [
   { id: 'toggle-view', label: 'Toggle Chat / Grid View', category: 'Navigation', showInShortcuts: true, showInPalette: true },
   { id: 'show-overview', label: 'Show Overview', category: 'Navigation', showInShortcuts: true, showInPalette: true },
+  { id: 'show-mcp', label: 'Show MCP servers', category: 'Navigation', showInShortcuts: false, showInPalette: true },
   { id: 'overview-layout-inbox', label: 'Overview: Inbox layout', category: 'Navigation', showInShortcuts: false, showInPalette: true },
   { id: 'overview-layout-cockpit', label: 'Overview: Cockpit layout', category: 'Navigation', showInShortcuts: false, showInPalette: true },
   { id: 'overview-layout-board', label: 'Overview: Board layout', category: 'Navigation', showInShortcuts: false, showInPalette: true },

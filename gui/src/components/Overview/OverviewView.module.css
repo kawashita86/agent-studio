@@ -234,7 +234,9 @@
 }
 
 .select {
-  padding: 8px 12px;
+  /* Same height as the layout switch beside it. */
+  height: 26px;
+  padding: 0 10px;
 }
 
 @media (max-width: 1050px) {

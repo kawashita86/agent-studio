@@ -10,6 +10,7 @@
 mod connection;
 mod handler;
 pub mod mcp;
+mod mcp_clients;
 mod notifications;
 mod registry;
 mod services;
@@ -84,6 +85,9 @@ pub struct DaemonOptions {
     pub usage_options: UsageOptions,
     /// Skills locations (tests); `None` = the real `~/.claude*` and `~/.codex`.
     pub skills: Option<as_core::skills::SkillScanOptions>,
+    /// Where the MCP manager reads the agent CLIs' config (tests); `None` = the real files, and then
+    /// the health check also asks the CLIs themselves (`claude mcp list`).
+    pub mcp_configs: Option<as_core::mcp::McpScanOptions>,
     /// Hydra data dir used by the import requests when none is given (tests).
     pub hydra_dir: Option<std::path::PathBuf>,
     /// Check GitHub Releases at start and every 6 h (when the config allows it).
@@ -109,6 +113,7 @@ impl Default for DaemonOptions {
             headless_override: None,
             usage_options: UsageOptions::default(),
             skills: None,
+            mcp_configs: None,
             hydra_dir: None,
             updates: true,
             update_http: None,

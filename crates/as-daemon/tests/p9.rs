@@ -70,6 +70,7 @@ async fn start_at(dir: tempfile::TempDir) -> Harness {
             claude_config_dirs: vec![home.join(".claude")],
             home: home.clone(),
         }),
+        mcp_configs: Some(as_core::mcp::McpScanOptions::under(&home)),
         hydra_dir: Some(dir.path().join("Hydra")),
     };
     let stop = CancellationToken::new();
@@ -599,6 +600,146 @@ async fn skills_scan_and_toggle_use_the_configured_locations() {
             .into_owned(),
     };
     assert!(ask(&client, Request::ToggleSkill(bad)).await.is_err());
+    h.finish(client).await;
+}
+
+#[tokio::test]
+async fn mcp_manager_scans_checks_and_changes_cli_configs() {
+    use as_core::mcp::{
+        McpDraft, McpHealthState, McpOp, McpScope, McpServerSpec, McpTarget, McpTransport,
+    };
+    let h = start().await;
+    let client = DaemonClient::connect(&h.paths).await.unwrap();
+    let home = h.dir.path().join("home");
+    let project = h.dir.path().join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    write(
+        &home.join(".claude.json"),
+        r#"{ "mcpServers": { "broken": { "command": "as-missing-mcp-server-binary", "env": { "TOKEN": "s3cret" } } } }"#,
+    );
+    write(
+        &project.join(".mcp.json"),
+        r#"{ "mcpServers": { "shared": { "command": "shared-mcp" } } }"#,
+    );
+    write(
+        &home.join(".codex/config.toml"),
+        "[mcp_servers.off]\ncommand = \"off-mcp\"\nenabled = false\n",
+    );
+    let p = Some(project.to_string_lossy().into_owned());
+
+    let Ok(Response::McpInventory(inv)) = ask(
+        &client,
+        Request::McpInventory {
+            project_dir: p.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("inventory")
+    };
+    assert_eq!(inv.entries.len(), 3);
+    let broken = inv.entries.iter().find(|e| e.name == "broken").unwrap();
+    assert_eq!(
+        broken.spec.env["TOKEN"], "••••••",
+        "secrets never reach the GUI"
+    );
+
+    let Ok(Response::McpHealth(report)) = ask(
+        &client,
+        Request::McpCheckHealth {
+            project_dir: p.clone(),
+            force: true,
+        },
+    )
+    .await
+    else {
+        panic!("health")
+    };
+    let state = |name: &str| {
+        let id = &inv.entries.iter().find(|e| e.name == name).unwrap().id;
+        report
+            .results
+            .iter()
+            .find(|r| &r.entry_id == id)
+            .unwrap()
+            .state
+    };
+    assert_eq!(state("broken"), McpHealthState::Failed);
+    assert_eq!(
+        state("shared"),
+        McpHealthState::Pending,
+        "unapproved project servers are not started"
+    );
+    assert_eq!(state("off"), McpHealthState::Disabled);
+
+    let Ok(Response::McpDrafts(drafts)) = ask(
+        &client,
+        Request::McpParseSnippet {
+            text: "claude mcp add --transport http sentry https://mcp.sentry.dev/mcp".into(),
+        },
+    )
+    .await
+    else {
+        panic!("parse")
+    };
+    assert_eq!(drafts[0].name, "sentry");
+
+    let op = McpOp::Add {
+        draft: McpDraft {
+            name: "sentry".into(),
+            spec: McpServerSpec {
+                transport: McpTransport::Http,
+                url: "https://mcp.sentry.dev/mcp".into(),
+                ..Default::default()
+            },
+        },
+        targets: vec![McpTarget {
+            provider: ProviderId::Codex,
+            scope: McpScope::User,
+            config_dir: String::new(),
+        }],
+        project_dir: String::new(),
+        overwrite: false,
+    };
+    let Ok(Response::McpPlan(plan)) = ask(&client, Request::McpPlan(op.clone())).await else {
+        panic!("plan")
+    };
+    assert_eq!(plan.changes.len(), 1);
+    assert!(plan.changes[0].preview.contains("[mcp_servers.sentry]"));
+    let Ok(Response::McpApplied(applied)) = ask(&client, Request::McpApply(op)).await else {
+        panic!("apply")
+    };
+    let toml = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+    assert!(toml.contains("[mcp_servers.off]") && toml.contains("[mcp_servers.sentry]"));
+    assert!(
+        h.dir
+            .path()
+            .join("data")
+            .join("mcp-backups")
+            .join(&applied.change_id)
+            .is_dir()
+    );
+    assert!(matches!(
+        ask(
+            &client,
+            Request::McpUndo {
+                change_id: applied.change_id
+            }
+        )
+        .await,
+        Ok(Response::Ok)
+    ));
+    assert!(
+        !std::fs::read_to_string(home.join(".codex/config.toml"))
+            .unwrap()
+            .contains("sentry")
+    );
+    // A failing operation is an error text, not a crash.
+    let bad = McpOp::Remove {
+        entry_ids: vec!["nope".into()],
+        project_dir: String::new(),
+    };
+    assert!(ask(&client, Request::McpApply(bad)).await.is_err());
     h.finish(client).await;
 }
 

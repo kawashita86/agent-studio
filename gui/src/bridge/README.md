@@ -17,6 +17,7 @@ unchanged. Layers:
 | `filesApi.ts` | G2a: files/editor methods, shape mappers and the polling file watcher |
 | `terminalsApi.ts` | G2a: free terminals and the preflight "test terminal" |
 | `nativeApi.ts` | G2a: open-in (G2b: through the shell), folder suggestions, folder dialog, URL opener, clipboard image |
+| `mcpApi.ts` | MCP manager requests (Agent Studio extension, see below) |
 | `headlessApi.ts`, `skillsApi.ts`, `updatesApi.ts` | G2b: headless runs, skills scan/toggle, update state (see "G2b" below) |
 | `diagnosticsApi.ts`, `keybindingsApi.ts`, `quitApi.ts` | G2b: diagnostics export + renderer log, `gui-keybindings.json`, the quit flow |
 | `testKit.ts` | test helper: scripted raw transport (`FakeRaw`) and `makeBridge()` |
@@ -171,6 +172,7 @@ before the new process writes; `useAgents` drops its copy of the screen, so the 
 | `getDaemonStatus()` / `onDaemonStatus(cb)` | `{ connected, error? }`; drives the "Connecting to the daemon..." / "Daemon not reachable" banner (`components/Daemon`) |
 | `answerPermission(agentId, promptId, allow)` | Allow or deny the permission dialog `promptId` (`OverviewSession.permissionPrompt.id`) of a Claude agent: the daemon re-reads the agent's screen and writes the answer key only when that dialog is still showing, else rejects with "The prompt changed; open the agent to answer it". Used by the Overview's Allow / Deny |
 | `previewHydraImport(dir?)` / `applyHydraImport(dir?)` | `PreviewHydraImport` / `ApplyHydraImport` (`hydraImportApi.ts`): what importing Hydra's config and agents would change, then the merge; `dir` overrides Hydra's data folder. Used by Settings > Import from Hydra |
+| `mcpInventory(projectDir?)` / `mcpCheckHealth(projectDir?, force?)` / `mcpTestServer({ entryId?, draft?, projectDir? })` / `mcpParseSnippet(text)` / `mcpPlan(op)` / `mcpApply(op)` / `mcpUndo(changeId)` / `mcpLogin(entryId, projectDir?)` | `McpInventory` / `McpCheckHealth` / `McpTestServer` / `McpParseSnippet` / `McpPlan` / `McpApply` / `McpUndo` / `McpLogin` (`mcpApi.ts`): the MCP servers of Claude Code, Codex and OpenCode (secrets masked), their live health (cached 5 min unless forced), paste parsing, and changes to the CLIs' config files with backups and undo. Used by the MCP view (`components/Mcp`) |
 | `readImage(agentId, path)` | `FsReadImage` (`filesApi.ts`): a project image (png/jpg/gif/webp/svg/avif/bmp/ico, max 5 MiB, same path checks as `readFile`) as a `data:<mime>;base64,...` URL; rejects otherwise. Used by the Markdown preview for project-relative images |
 | `onAgentsChanged(cb)` | the agent list changed elsewhere (CLI/TUI/MCP) or the connection came back: `useAgents` reloads the list |
 | `onAgentRestarted(cb)` | `{ agentId }`: a new process replaced the agent's old one; `useAgents` clears the agent's output (G2b) |

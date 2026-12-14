@@ -12,6 +12,9 @@ use as_core::headless::{
     StartHeadlessRunPayload,
 };
 use as_core::hydra_import::{ImportPreview, ImportReport};
+use as_core::mcp::{
+    McpApplied, McpDraft, McpHealth, McpHealthReport, McpInventory, McpLoginResult, McpOp, McpPlan,
+};
 use as_core::open_in::{OpenOption, OpenTarget};
 use as_core::overview::{
     AgentDetails, HistoryResponse, OverviewEvent, OverviewSnapshot, WaitLedgerData,
@@ -420,6 +423,48 @@ pub enum Request {
     /// Answers `Terminals`.
     ListTerminals,
 
+    // ── MCP servers of the agent CLIs (Claude Code, Codex, OpenCode) ───────
+    /// Every server their config files define, project/local scopes resolved for `project_dir`;
+    /// literal secrets are masked. Answers `McpInventory`.
+    McpInventory {
+        #[serde(default)]
+        project_dir: Option<String>,
+    },
+    /// Check every server (cached for a few minutes unless `force`). Answers `McpHealth`.
+    McpCheckHealth {
+        #[serde(default)]
+        project_dir: Option<String>,
+        #[serde(default)]
+        force: bool,
+    },
+    /// Check one server (`entry_id`) or a server not saved yet (`draft`). Answers `McpServerHealth`.
+    McpTestServer {
+        #[serde(default)]
+        entry_id: Option<String>,
+        #[serde(default)]
+        draft: Option<McpDraft>,
+        #[serde(default)]
+        project_dir: Option<String>,
+    },
+    /// Servers recognised in pasted text (commands, JSON, TOML, URLs). Answers `McpDrafts`.
+    McpParseSnippet {
+        text: String,
+    },
+    /// What an operation would write, without writing. Answers `McpPlan`.
+    McpPlan(McpOp),
+    /// Write it (every file is backed up first). Answers `McpApplied`.
+    McpApply(McpOp),
+    /// Put back the files of an applied change. Answers `Ok`.
+    McpUndo {
+        change_id: String,
+    },
+    /// Run the CLI's own sign-in for a server (opens the browser). Answers `McpLogin`.
+    McpLogin {
+        entry_id: String,
+        #[serde(default)]
+        project_dir: Option<String>,
+    },
+
     // ── P9: skills, open-in, import, diagnostics ────────────────────────────
     ScanSkills,
     /// Answers `Ok` (or an error text).
@@ -490,6 +535,13 @@ pub enum Response {
     UsageSummary(Box<UsageSummary>),
     UsageReport(Box<UsageReport>),
     McpStatus(McpStatus),
+    McpInventory(Box<McpInventory>),
+    McpHealth(Box<McpHealthReport>),
+    McpServerHealth(Box<McpHealth>),
+    McpDrafts(Vec<McpDraft>),
+    McpPlan(Box<McpPlan>),
+    McpApplied(Box<McpApplied>),
+    McpLogin(Box<McpLoginResult>),
     HeadlessRun(Option<Box<HeadlessRun>>),
     HeadlessRuns(Vec<HeadlessRun>),
     HeadlessRunLog(Option<HeadlessRunLog>),

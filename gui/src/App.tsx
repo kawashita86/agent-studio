@@ -41,8 +41,10 @@ import { useOverviewSnapshot, needsYouCount } from './hooks/useOverview'
 import { useUsageState } from './hooks/useUsage'
 import { useNeedsYouTitle } from './hooks/useNeedsYouTitle'
 import { OverviewView } from './components/Overview/OverviewView'
+import { McpView } from './components/Mcp/McpView'
 import { nextLayout, normalizeLayout, shortcutTitle } from './components/Overview/layout'
 import { ShortcutsOverlay } from './components/Shortcuts/ShortcutsOverlay'
+import { ConfirmDialog } from './components/shared/ConfirmDialog'
 import styles from './App.module.css'
 
 interface PersistedWorkspaceUiState {
@@ -75,7 +77,7 @@ function readWorkspaceUiState(): PersistedWorkspaceUiState {
 
     const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceUiState>
     const viewMode = parsed.viewMode
-    const safeViewMode: ViewMode | null = viewMode === 'grid' || viewMode === 'chat' || viewMode === 'overview' ? viewMode : null
+    const safeViewMode: ViewMode | null = viewMode === 'grid' || viewMode === 'chat' || viewMode === 'overview' || viewMode === 'mcp' ? viewMode : null
 
     return {
       selectedProject: typeof parsed.selectedProject === 'string' ? parsed.selectedProject : null,
@@ -303,6 +305,9 @@ export default function App() {
     },
     [agents, removeAgent, config.hiddenSessionIds, updateConfig]
   )
+  // Every "Remove session" (sidebar, chat header, grid tile, shortcut) asks first; the dialog below calls handleRemoveAgent.
+  const [pendingRemoveId, setPendingRemoveId] = useState<string | null>(null)
+  const pendingRemove = pendingRemoveId ? agents.get(pendingRemoveId)?.state ?? null : null
 
   const handleRestartAgent = useCallback(
     async (agentId: string) => {
@@ -407,6 +412,9 @@ export default function App() {
           if (viewMode === 'overview') void updateConfig({ overviewLayout: nextLayout(overviewLayout) })
           else setViewMode('overview')
           return true
+        case 'show-mcp':
+          setViewMode('mcp')
+          return true
         case 'overview-layout-inbox':
         case 'overview-layout-cockpit':
         case 'overview-layout-board':
@@ -431,7 +439,7 @@ export default function App() {
           return true
         case 'close-agent':
           if (!selectedAgentId) return false
-          void handleRemoveAgent(selectedAgentId)
+          setPendingRemoveId(selectedAgentId)
           return true
         case 'restart-agent':
           if (!selectedAgentId) return false
@@ -555,7 +563,6 @@ export default function App() {
       editorPanel,
       handleCloseDialogs,
       handleOpenNewAgent,
-      handleRemoveAgent,
       handleRestartAgent,
       keybindingsPath,
       overviewLayout,
@@ -795,7 +802,7 @@ export default function App() {
             void renameAgent(agentId, newName)
           }}
           onRemoveAgent={(agentId) => {
-            void handleRemoveAgent(agentId)
+            setPendingRemoveId(agentId)
           }}
           onStopAgent={(agentId) => {
             void killAgent(agentId)
@@ -841,7 +848,7 @@ export default function App() {
                 void handleKillAgent()
               }}
               onRemoveAgent={() => {
-                if (selectedAgentId) void handleRemoveAgent(selectedAgentId)
+                if (selectedAgentId) setPendingRemoveId(selectedAgentId)
               }}
               editorOpen={editorPanel.isOpen && config.editorPanelDisplayMode === 'split'}
               editorActiveAnyMode={editorPanel.isOpen}
@@ -870,6 +877,11 @@ export default function App() {
                 void setAgentModel(selectedAgentId, nextModel)
                 sendTerminalInput(selectedAgentId, `/model ${nextModel}\r`)
               }}
+            />
+          ) : renderedViewMode === 'mcp' ? (
+            <McpView
+              projects={projectGroups.map((g) => ({ dir: g.projectDir, name: g.projectName }))}
+              initialProject={selectedProject === RUNNING_PROJECT_ID ? null : selectedProject}
             />
           ) : renderedViewMode === 'overview' ? (
             <OverviewView
@@ -902,7 +914,7 @@ export default function App() {
                 void killAgent(agentId)
               }}
               onRemoveAgent={(agentId) => {
-                void handleRemoveAgent(agentId)
+                setPendingRemoveId(agentId)
               }}
               onBroadcast={(input) => {
                 if (selectedProject === RUNNING_PROJECT_ID) {
@@ -987,6 +999,38 @@ export default function App() {
         />
       )}
 
+      {pendingRemove && (
+        <ConfirmDialog
+          title={`Remove “${pendingRemove.name}”?`}
+          confirmLabel="Remove"
+          danger
+          onCancel={() => setPendingRemoveId(null)}
+          onConfirm={() => {
+            const id = pendingRemove.id
+            setPendingRemoveId(null)
+            void handleRemoveAgent(id)
+          }}
+        >
+          <p>
+            {pendingRemove.status === 'running' || pendingRemove.status === 'starting' || pendingRemove.status === 'idle'
+              ? 'The agent is stopped and removed from Agent Studio.'
+              : 'The session is removed from Agent Studio.'}{' '}
+            The conversation the CLI saved on disk is not deleted.
+          </p>
+          {pendingRemove.worktreePath ? (
+            <p>
+              Its worktree <code>{pendingRemove.worktreePath}</code>
+              {pendingRemove.worktreeBranch ? (
+                <>
+                  {' '}
+                  and branch <code>{pendingRemove.worktreeBranch}</code>
+                </>
+              ) : null}{' '}
+              are deleted too.
+            </p>
+          ) : null}
+        </ConfirmDialog>
+      )}
       {showUsageDashboard && (
         <UsageDashboard
           onClose={() => setShowUsageDashboard(false)}

@@ -93,7 +93,8 @@ button:disabled {
 
 /* ── Input reset ────────────────────────────────────────────────────────── */
 
-input,
+/* Text fields only: checkboxes and radios are drawn below. */
+input:where(:not([type='checkbox'], [type='radio'])),
 textarea,
 select {
   font-family: inherit;
@@ -106,7 +107,72 @@ select {
   transition: border-color var(--transition-fast);
 }
 
-input:focus,
+/* Checkboxes and radios are drawn here, not by the engine: WebKitGTK paints its native check mark off center. `:where()` keeps
+   the specificity at zero, so a component's own class (hidden toggle inputs, sizes) still wins. */
+
+:where(input[type='checkbox'], input[type='radio']) {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid color-mix(in srgb, var(--color-text-muted) 75%, transparent);
+  border-radius: 4px;
+  background: var(--color-input-bg);
+  color: var(--color-text-inverse);
+  vertical-align: middle;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+:where(input[type='radio']) {
+  border-radius: 50%;
+}
+
+:where(input[type='checkbox'])::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  background: currentColor;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  transform: scale(0);
+  transition: transform var(--transition-fast);
+}
+
+:where(input[type='radio'])::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  transform: scale(0);
+  transition: transform var(--transition-fast);
+}
+
+:where(input[type='checkbox'], input[type='radio']):checked {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+}
+
+:where(input[type='checkbox'], input[type='radio']):checked::before {
+  transform: scale(1);
+}
+
+:where(input[type='checkbox'], input[type='radio']):hover:not(:disabled) {
+  border-color: var(--color-accent);
+}
+
+:where(input[type='checkbox'], input[type='radio']):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+input:where(:not([type='checkbox'], [type='radio'])):focus,
 textarea:focus,
 select:focus {
   outline: none;
@@ -134,6 +200,27 @@ select:focus-visible {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Selects: our own chevron instead of the engine's (WebKitGTK draws the GTK theme's arrow and a taller box). The popup stays
+   native. `!important` on the chevron and its room only: component rules set `background` / `padding` as shorthands, which
+   would otherwise erase the arrow or put the text under it. */
+
+select:not([multiple]) {
+  -webkit-appearance: none;
+  appearance: none;
+  line-height: 1.25;
+  cursor: pointer;
+  padding-right: 30px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa3ae' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 10px center !important;
+  background-size: 12px 12px !important;
+}
+
+select:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 /* WebKitGTK / WKWebView draw the popup of a native <select> themselves: without explicit colors it is white on white in dark

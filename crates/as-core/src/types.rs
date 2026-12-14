@@ -341,6 +341,8 @@ pub enum ViewMode {
     #[default]
     Chat,
     Overview,
+    /// The MCP servers of the agent CLIs.
+    Mcp,
 }
 
 /// Layout of the Overview view. Unknown values (a newer or hand-edited config) fall back to `Inbox`.
