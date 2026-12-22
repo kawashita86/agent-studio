@@ -2,6 +2,7 @@
 
 import { act, render } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ILink, ILinkHandler, ILinkProvider } from '@xterm/xterm'
 import { TerminalPane } from './TerminalPane'
 import { TerminalOutput } from '../../lib/terminalOutput'
 
@@ -24,7 +25,8 @@ const { terminalState } = vi.hoisted(() => ({
       focus: ReturnType<typeof vi.fn>
       onDataHandler: ((data: string) => void) | null
       onData: (handler: (data: string) => void) => void
-    }>
+    }>,
+    plainLinkHandler: null as ((event: MouseEvent, uri: string) => void) | null
   }
 }))
 
@@ -73,10 +75,86 @@ vi.mock('@xterm/addon-image', () => ({
 }))
 
 vi.mock('@xterm/addon-web-links', () => ({
-  WebLinksAddon: class MockWebLinksAddon {}
+  WebLinksAddon: class MockWebLinksAddon {
+    constructor(handler: (event: MouseEvent, uri: string) => void) {
+      terminalState.plainLinkHandler = handler
+    }
+  }
 }))
 
+const RANGE = { start: { x: 1, y: 1 }, end: { x: 4, y: 1 } }
+
+function renderWithLinks() {
+  const openExternal = vi.fn().mockResolvedValue(true)
+  window.hydra = { ...window.hydra, openExternal }
+  const view = render(<TerminalPane output={outputOf()} />)
+  const term = terminalState.instances[0]
+  const handler = term.options.linkHandler as ILinkHandler
+  const host = term.open.mock.calls[0][0] as HTMLElement
+  const event = new MouseEvent('mouseup', { cancelable: true })
+  return { view, handler, host, event, openExternal }
+}
+
 describe('TerminalPane', () => {
+  it.each(['https://example.com/x', 'http://example.com', 'mailto:a@example.com'])('opens an OSC 8 link to %s once', (uri) => {
+    const { handler, event, openExternal } = renderWithLinks()
+    handler.activate(event, uri, RANGE)
+    expect(openExternal).toHaveBeenCalledTimes(1)
+    expect(openExternal).toHaveBeenCalledWith(uri)
+    expect(event.defaultPrevented).toBe(true)
+    // xterm only lets mailto: through with this set.
+    expect(handler.allowNonHttpProtocols).toBe(true)
+  })
+
+  it.each(['file:///etc/passwd', 'javascript:alert(1)', 'vscode://file/x', 'not a url'])('never opens %s, from either link kind', (uri) => {
+    const { handler, event, openExternal } = renderWithLinks()
+    handler.activate(event, uri, RANGE)
+    terminalState.plainLinkHandler?.(event, uri)
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('opens a plain URL through the same path', () => {
+    const { event, openExternal } = renderWithLinks()
+    terminalState.plainLinkHandler?.(event, 'https://example.com')
+    expect(openExternal).toHaveBeenCalledWith('https://example.com')
+  })
+
+  it('shows the real target while hovering an OSC 8 link, and removes it on leave and dispose', () => {
+    const { view, handler, host, event } = renderWithLinks()
+    handler.hover?.(event, 'https://ex\u0430mple.com/a b', RANGE)
+    expect(host.title).toBe('https://xn--exmple-4nf.com/a%20b')
+    handler.leave?.(event, 'https://ex\u0430mple.com/a b', RANGE)
+    expect(host.hasAttribute('title')).toBe(false)
+
+    handler.hover?.(event, 'file:///etc/passwd', RANGE)
+    expect(host.title).toBe('file:///etc/passwd')
+    view.unmount()
+    expect(host.hasAttribute('title')).toBe(false)
+  })
+
+  it('handles the OSC 8 links of the real xterm link provider', async () => {
+    const { handler, host, event, openExternal } = renderWithLinks()
+    const { Terminal } = await vi.importActual<typeof import('@xterm/xterm')>('@xterm/xterm')
+    // Not opened: jsdom cannot render xterm, but the buffer and the built-in OSC 8 provider work without it.
+    const real = new Terminal({ linkHandler: handler, allowProposedApi: true })
+    const osc8 = (uri: string, text: string) => `\x1b]8;;${uri}\x07${text}\x1b]8;;\x07`
+    await new Promise<void>((resolve) =>
+      real.write(`${osc8('https://example.com/pr/1', 'PR')} ${osc8('mailto:a@example.com', 'mail')} ${osc8('file:///tmp/x', 'file')}`, resolve)
+    )
+    const core = (real as unknown as { _core: { _linkProviderService: { linkProviders: ILinkProvider[] } } })._core
+    const links = await new Promise<ILink[]>((resolve) => core._linkProviderService.linkProviders[0].provideLinks(1, (found) => resolve(found ?? [])))
+    expect(links.map((link) => link.text)).toEqual(['https://example.com/pr/1', 'mailto:a@example.com', 'file:///tmp/x'])
+
+    links[0].hover?.(event, links[0].text)
+    expect(host.title).toBe('https://example.com/pr/1')
+    links[0].leave?.(event, links[0].text)
+    expect(host.hasAttribute('title')).toBe(false)
+
+    for (const link of links) link.activate(event, link.text)
+    expect(openExternal.mock.calls).toEqual([['https://example.com/pr/1'], ['mailto:a@example.com']])
+    real.dispose()
+  })
+
   it('updates theme colors in place without recreating xterm', async () => {
     const view = render(<TerminalPane output={outputOf()} autoFocus={false} />)
     const term = terminalState.instances[0]

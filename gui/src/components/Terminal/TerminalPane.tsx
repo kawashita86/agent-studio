@@ -11,6 +11,7 @@ import { useTerminalConfig } from '../../hooks/useTerminalConfig'
 import { installMiddleClickPasteGuard } from './middleClickPasteGuard'
 import { installImeInputGuard, type ImeInputGuard } from './imeInputGuard'
 import { createFitScheduler, hasUsableBox, isUsableGrid, shouldNotify } from './terminalFit'
+import { createOscLinkHandler, openTerminalLink } from './terminalLinks'
 
 interface TerminalPaneProps {
   output: TerminalOutput
@@ -134,7 +135,9 @@ export function TerminalPane({
   useEffect(() => {
     if (!containerRef.current) return
 
+    const linkHandler = createOscLinkHandler(containerRef.current)
     const terminal = new Terminal({
+      linkHandler,
       theme: getTerminalTheme(),
       fontFamily: effectiveFontFamily,
       fontSize: effectiveFontSize,
@@ -151,10 +154,7 @@ export function TerminalPane({
     const fitAddon = new FitAddon()
     fitAddonRef.current = fitAddon
     const imageAddon = new ImageAddon()
-    const webLinksAddon = new WebLinksAddon((event, uri) => {
-      event.preventDefault()
-      window.hydra.openExternal(uri).catch(() => {})
-    })
+    const webLinksAddon = new WebLinksAddon(openTerminalLink)
     const unicode11Addon = new Unicode11Addon()
     terminal.loadAddon(fitAddon)
     terminal.loadAddon(imageAddon)
@@ -407,6 +407,7 @@ export function TerminalPane({
       wrapper.removeEventListener('drop', handleDrop, true)
       webglAddon?.dispose()
       terminal.dispose()
+      linkHandler.dispose()
       terminalRef.current = null
       fitAddonRef.current = null
       fitAndNotifyRef.current = null

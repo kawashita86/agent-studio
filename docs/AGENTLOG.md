@@ -620,3 +620,11 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
   the WebKit process went from 240 MB to 794 MB in 3 minutes. Put output in a `TerminalOutput` (`gui/src/lib/terminalOutput.ts`,
   capped at 2,000,000 characters) and let the pane subscribe to it; render code asks `useHasOutput` for the only thing it needs.
   Never add output to state, and do not assume a terminal's text is a growing prefix: track (epoch, position).
+
+## xterm's default OSC 8 link handler does nothing in Tauri (2026-12-22)
+
+- Without a `linkHandler`, a click on an OSC 8 hyperlink (as Claude Code prints) calls `confirm()`, which Tauri routes to
+  `plugin:dialog|message`; our capabilities refuse it, so nothing happens. Set `linkHandler` (`terminalLinks.ts`).
+- xterm only links `http(s)` targets unless `allowNonHttpProtocols` is set (needed for `mailto:`); with it every scheme
+  reaches `activate`, so check the scheme there. The visible text can differ from the target: show the target on hover.
+- Never rely on `confirm`/`alert`/`prompt` or `window.open` in the webview, including a library's defaults.
