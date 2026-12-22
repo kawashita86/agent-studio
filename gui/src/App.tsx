@@ -17,6 +17,7 @@ import { CommandPalette } from './components/CommandPalette/CommandPalette'
 import { GitPanel } from './components/GitPanel/GitPanel'
 import { EditorOverlay } from './components/EditorPanel/EditorOverlay'
 import { PreflightTestModal } from './components/PreflightTestModal/PreflightTestModal'
+import { EMPTY_TERMINAL_OUTPUT, type TerminalOutput } from './lib/terminalOutput'
 import { useAgents } from './hooks/useAgents'
 import { useConfig } from './hooks/useConfig'
 import { useAppearance } from './hooks/useAppearance'
@@ -714,11 +715,11 @@ export default function App() {
     await killAgent(selectedAgentId)
   }, [selectedAgentId, killAgent])
 
-  // Build raw outputs map for grid view
-  const rawOutputs = useMemo(() => {
-    const map = new Map<string, string>()
+  // Build terminal outputs map for grid view
+  const outputs = useMemo(() => {
+    const map = new Map<string, TerminalOutput>()
     for (const [id, data] of agents) {
-      map.set(id, data.rawOutput)
+      map.set(id, data.output)
     }
     return map
   }, [agents])
@@ -827,7 +828,7 @@ export default function App() {
           ) : renderedViewMode === 'chat' ? (
             <ChatView
               agent={selectedAgent?.state || null}
-              rawOutput={selectedAgent?.rawOutput || ''}
+              output={selectedAgent?.output ?? EMPTY_TERMINAL_OUTPUT}
               onSendInput={(input, images) => {
                 if (selectedAgentId) {
                   void handleSendInput(selectedAgentId, input, images)
@@ -929,7 +930,7 @@ export default function App() {
                 handleOpenNewAgentForCurrentProject()
               }}
               onOpenInChat={handleJumpToAgent}
-              rawOutputs={rawOutputs}
+              outputs={outputs}
               expandedTileId={expandedTileId}
               onExpandedTileChange={handleExpandedTileChange}
               sessionMaxAgeDays={config.sessionMaxAgeDays}

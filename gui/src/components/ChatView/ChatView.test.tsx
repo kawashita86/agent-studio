@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useEffect } from 'react'
 import { fixtureAgents } from '../../bridge/fixtures'
 import { ChatView } from './ChatView'
+import { TerminalOutput } from '../../lib/terminalOutput'
 
 const lifecycle = vi.hoisted(() => ({ mount: vi.fn(), unmount: vi.fn() }))
 vi.mock('../Terminal/TerminalPane', () => ({
@@ -25,8 +26,10 @@ describe('Chat workspace layout', () => {
   afterEach(cleanup)
 
   it('keeps the terminal mounted when the editor opens, closes, or changes color theme', () => {
+    const output = new TerminalOutput()
+    output.append('Existing terminal output')
     const props = {
-      agent: fixtureAgents()[0], rawOutput: 'Existing terminal output',
+      agent: fixtureAgents()[0], output,
       onSendInput: vi.fn(), onTerminalData: vi.fn(), onTerminalResize: vi.fn(),
       onRestartAgent: vi.fn(), onKillAgent: vi.fn()
     }

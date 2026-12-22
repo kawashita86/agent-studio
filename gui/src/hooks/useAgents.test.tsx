@@ -3,6 +3,7 @@
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAgents } from './useAgents'
+import { TERMINAL_OUTPUT_CAP } from '@/lib/terminalOutput'
 import type {
   AgentOutputPayload,
   AgentState,
@@ -124,7 +125,7 @@ describe('useAgents', () => {
     })
 
     await waitFor(() => {
-      expect(result.current.agents.get('agent-1')?.rawOutput).toContain('boot output')
+      expect(result.current.agents.get('agent-1')?.output.text()).toContain('boot output')
     })
   })
 
@@ -149,7 +150,7 @@ describe('useAgents', () => {
       })
     })
 
-    expect(result.current.agents.get(created.id)?.rawOutput).toBe('line one\nline two')
+    expect(result.current.agents.get(created.id)?.output.text()).toBe('line one\nline two')
   })
 
   it('preserves live output that arrives before create buffer backfill resolves', async () => {
@@ -192,7 +193,7 @@ describe('useAgents', () => {
       await createPromise
     })
 
-    expect(result.current.agents.get(created.id)?.rawOutput).toBe('live codex frame')
+    expect(result.current.agents.get(created.id)?.output.text()).toBe('live codex frame')
   })
 
   // G2b oddity (a): a restart started elsewhere (CLI, TUI, MCP, YOLO/model switch) left the old session on screen under the new one,
@@ -201,18 +202,18 @@ describe('useAgents', () => {
     listAgents.mockResolvedValue([makeAgent('agent-1', { status: 'running' })])
     getAgentBuffer.mockResolvedValue(['old session text'])
     const { result } = renderHook(() => useAgents('agent-1'))
-    await waitFor(() => expect(result.current.agents.get('agent-1')?.rawOutput).toBe('old session text'))
+    await waitFor(() => expect(result.current.agents.get('agent-1')?.output.text()).toBe('old session text'))
 
     // Output that is still queued (not flushed yet) belongs to the old process too.
     act(() => outputHandler?.({ agentId: 'agent-1', data: ' + old tail' }))
     act(() => restartedHandler?.({ agentId: 'agent-1' }))
-    expect(result.current.agents.get('agent-1')?.rawOutput).toBe('')
+    expect(result.current.agents.get('agent-1')?.output.text()).toBe('')
 
     act(() => outputHandler?.({ agentId: 'agent-1', data: 'new session text' }))
-    await waitFor(() => expect(result.current.agents.get('agent-1')?.rawOutput).toBe('new session text'))
+    await waitFor(() => expect(result.current.agents.get('agent-1')?.output.text()).toBe('new session text'))
     // An unknown agent is ignored.
     act(() => restartedHandler?.({ agentId: 'ghost' }))
-    expect(result.current.agents.get('agent-1')?.rawOutput).toBe('new session text')
+    expect(result.current.agents.get('agent-1')?.output.text()).toBe('new session text')
   })
 
   // G2b oddity (b): output (and a daemon-side `/rename ...` echo) of one agent must never show up in another agent's terminal.
@@ -227,10 +228,82 @@ describe('useAgents', () => {
     })
     act(() => restartedHandler?.({ agentId: 'b' }))
     act(() => outputHandler?.({ agentId: 'b', data: 'beta again' }))
-    await waitFor(() => expect(result.current.agents.get('b')?.rawOutput).toBe('beta again'))
-    const a = result.current.agents.get('a')?.rawOutput ?? ''
+    await waitFor(() => expect(result.current.agents.get('b')?.output.text()).toBe('beta again'))
+    const a = result.current.agents.get('a')?.output.text() ?? ''
     expect(a).toContain('/rename alpha')
     expect(a).not.toContain('beta')
-    expect(result.current.agents.get('b')?.rawOutput).not.toContain('alpha')
+    expect(result.current.agents.get('b')?.output.text()).not.toContain('alpha')
+  })
+})
+
+describe('useAgents output', () => {
+  it('stores far more output than the cap in bounded space without re-rendering per chunk', async () => {
+    let emit: ((payload: AgentOutputPayload) => void) | null = null
+    window.hydra = {
+      ...window.hydra,
+      listAgents: vi.fn().mockResolvedValue([makeAgent('a', { lastActivityAt: new Date().toISOString() })]),
+      getAgentBuffer: vi.fn().mockResolvedValue([]),
+      onAgentOutput: vi.fn().mockImplementation((cb: (payload: AgentOutputPayload) => void) => {
+        emit = cb
+        return () => undefined
+      }),
+      onAgentStatus: vi.fn().mockReturnValue(() => undefined),
+      onAgentRestarted: vi.fn().mockReturnValue(() => undefined),
+      onAgentsChanged: vi.fn().mockReturnValue(() => undefined)
+    } as typeof window.hydra
+
+    let renders = 0
+    const { result } = renderHook(() => {
+      renders += 1
+      return useAgents('a')
+    })
+    await waitFor(() => expect(result.current.agentList.length).toBe(1))
+    const before = renders
+    const agents = result.current.agents
+    const output = agents.get('a')!.output
+
+    const chunk = `${'x'.repeat(99_999)}\n`
+    for (let i = 0; i < 40; i++) {
+      await act(async () => {
+        emit?.({ agentId: 'a', data: chunk })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+    }
+
+    expect(output.end).toBe(40 * chunk.length)
+    expect(output.text().length).toBeLessThanOrEqual(TERMINAL_OUTPUT_CAP)
+    expect(renders).toBe(before)
+    expect(result.current.agents).toBe(agents)
+  })
+})
+
+describe('useAgents reconnect', () => {
+  it('keeps the history when output arrives while another agent is still loading its buffer', async () => {
+    let emit: ((payload: AgentOutputPayload) => void) | null = null
+    let releaseSlow: (value: string[]) => void = () => undefined
+    window.hydra = {
+      ...window.hydra,
+      listAgents: vi.fn().mockResolvedValue([makeAgent('a'), makeAgent('slow')]),
+      getAgentBuffer: vi.fn().mockImplementation((id: string) =>
+        id === 'a' ? Promise.resolve(['history ']) : new Promise<string[]>((resolve) => (releaseSlow = resolve))
+      ),
+      onAgentOutput: vi.fn().mockImplementation((cb: (payload: AgentOutputPayload) => void) => {
+        emit = cb
+        return () => undefined
+      }),
+      onAgentStatus: vi.fn().mockReturnValue(() => undefined),
+      onAgentRestarted: vi.fn().mockReturnValue(() => undefined),
+      onAgentsChanged: vi.fn().mockReturnValue(() => undefined)
+    } as typeof window.hydra
+
+    const { result } = renderHook(() => useAgents('a'))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      emit?.({ agentId: 'a', data: 'new' })
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      releaseSlow([])
+    })
+    await waitFor(() => expect(result.current.agentList.length).toBe(2))
+    expect(result.current.agents.get('a')?.output.text()).toBe('history new')
   })
 })

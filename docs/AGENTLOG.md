@@ -613,3 +613,10 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - Native `<select>` in WebKitGTK draws the GTK theme's arrow and box; `global.css` sets `appearance: none` plus our own chevron
   (with `!important` on the background image/position and `padding-right`, because component rules use `background`/`padding`
   shorthands). Give a select the same `height`/`padding`/`line-height` as the button or input it sits next to.
+
+## Terminal output must not live in React state (2026-12-22)
+
+- Hydra's `useAgents` keeps each agent's whole output in state and concatenates on every flush, never trimming: with 7 busy agents
+  the WebKit process went from 240 MB to 794 MB in 3 minutes. Put output in a `TerminalOutput` (`gui/src/lib/terminalOutput.ts`,
+  capped at 2,000,000 characters) and let the pane subscribe to it; render code asks `useHasOutput` for the only thing it needs.
+  Never add output to state, and do not assume a terminal's text is a growing prefix: track (epoch, position).

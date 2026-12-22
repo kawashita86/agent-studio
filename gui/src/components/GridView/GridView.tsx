@@ -17,6 +17,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { TerminalTile } from './TerminalTile'
+import { EMPTY_TERMINAL_OUTPUT, type TerminalOutput } from '../../lib/terminalOutput'
 import { BroadcastBar } from './BroadcastBar'
 import { RUNNING_PROJECT_ID } from '@shared/types'
 import type { GridColumns, ProjectGroup } from '@shared/types'
@@ -36,7 +37,7 @@ interface GridViewProps {
   onBroadcast: (input: string) => void
   onNewAgent: () => void
   onOpenInChat: (agentId: string) => void
-  rawOutputs: Map<string, string>
+  outputs: Map<string, TerminalOutput>
   expandedTileId: string | null
   onExpandedTileChange: (agentId: string | null) => void
   sessionMaxAgeDays: number
@@ -137,7 +138,7 @@ export function GridView({
   onBroadcast,
   onNewAgent,
   onOpenInChat,
-  rawOutputs,
+  outputs,
   expandedTileId,
   onExpandedTileChange,
   sessionMaxAgeDays,
@@ -363,7 +364,7 @@ export function GridView({
                   <TerminalTile
                     agent={agent}
                     projectName={isRunning ? basename(agent.projectDir) : undefined}
-                    rawOutput={rawOutputs.get(agent.id) || ''}
+                    output={outputs.get(agent.id) ?? EMPTY_TERMINAL_OUTPUT}
                     isExpanded={expandedTileId === agent.id}
                     onToggleExpand={() =>
                       onExpandedTileChange(expandedTileId === agent.id ? null : agent.id)

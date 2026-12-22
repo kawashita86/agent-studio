@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import type { FreeTerminalLayout } from '@shared/types'
 import { TerminalPane } from './TerminalPane'
+import { TerminalOutput } from '../../lib/terminalOutput'
 import styles from './FreeTerminalPanel.module.css'
 
 interface FreeTerminalPanelProps {
@@ -183,7 +184,8 @@ interface TerminalPaneHostProps {
 }
 
 function TerminalPaneHost({ paneId, projectDir, isActive, onClick }: TerminalPaneHostProps) {
-  const [rawOutput, setRawOutput] = useState('')
+  // The host is keyed by pane id, so this is one store per pane.
+  const [output] = useState(() => new TerminalOutput())
   const [exited, setExited] = useState(false)
   const paneIdRef = useRef(paneId)
 
@@ -196,7 +198,7 @@ function TerminalPaneHost({ paneId, projectDir, isActive, onClick }: TerminalPan
 
     const unsubOutput = window.hydra.onFreeTerminalOutput((tid, _pd, data) => {
       if (tid !== paneIdRef.current) return
-      setRawOutput((prev) => prev + data)
+      output.append(data)
     })
     const unsubExit = window.hydra.onFreeTerminalExit((tid) => {
       if (tid !== paneIdRef.current) return
@@ -208,7 +210,7 @@ function TerminalPaneHost({ paneId, projectDir, isActive, onClick }: TerminalPan
         const existing = await window.hydra.getFreeTerminalBuffer(paneId)
         if (cancelled) return
         if (existing.exists) {
-          setRawOutput(existing.data)
+          output.extendOrReplace(existing.data)
         }
       } catch { /* noop */ }
     })()
@@ -218,7 +220,7 @@ function TerminalPaneHost({ paneId, projectDir, isActive, onClick }: TerminalPan
       unsubOutput()
       unsubExit()
     }
-  }, [paneId])
+  }, [paneId, output])
 
   const handleData = useCallback((data: string) => {
     window.hydra.sendFreeTerminalInput(paneId, data)
@@ -234,7 +236,7 @@ function TerminalPaneHost({ paneId, projectDir, isActive, onClick }: TerminalPan
       onClick={onClick}
     >
       <TerminalPane
-        rawOutput={rawOutput}
+        output={output}
         onData={handleData}
         onResize={handleResize}
         fontSize={12}

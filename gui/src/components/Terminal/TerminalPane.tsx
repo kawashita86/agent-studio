@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { ImageAddon } from '@xterm/addon-image'
@@ -6,13 +6,14 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
+import type { TerminalOutput } from '../../lib/terminalOutput'
 import { useTerminalConfig } from '../../hooks/useTerminalConfig'
 import { installMiddleClickPasteGuard } from './middleClickPasteGuard'
 import { installImeInputGuard, type ImeInputGuard } from './imeInputGuard'
 import { createFitScheduler, hasUsableBox, isUsableGrid, shouldNotify } from './terminalFit'
 
 interface TerminalPaneProps {
-  rawOutput: string
+  output: TerminalOutput
   onData?: (data: string) => void
   onResize?: (cols: number, rows: number) => void
   className?: string
@@ -54,7 +55,7 @@ function getTerminalTheme(): Record<string, string> {
 }
 
 export function TerminalPane({
-  rawOutput,
+  output,
   onData,
   onResize,
   className,
@@ -76,11 +77,10 @@ export function TerminalPane({
   const fitAndNotifyRef = useRef<((force?: boolean) => void) | null>(null)
   const onDataRef = useRef(onData)
   const onResizeRef = useRef(onResize)
-  const writtenLengthRef = useRef(0)
-  const targetOutputRef = useRef(rawOutput)
+  // What the current xterm has been given; null while it is new and empty.
+  const writtenRef = useRef<{ output: TerminalOutput; epoch: number; position: number } | null>(null)
+  const outputRef = useRef(output)
   const writeInFlightRef = useRef(false)
-  // Writes whatever output the current xterm has not seen yet (set by the output effect below).
-  const flushOutputRef = useRef<() => void>(() => undefined)
   // False until the new xterm has been fitted once. The saved output is only replayed at the real size: written into xterm's
   // default 80x24 it wraps, the fit then reflows it into garbage, and the agent never redraws because its PTY size did not
   // change (no SIGWINCH). That is the "terminal looks resized" bug after Overview -> Chat (WebKit lost the race more often).
@@ -89,6 +89,39 @@ export function TerminalPane({
   const [isDragOver, setIsDragOver] = useState(false)
   const dragCounterRef = useRef(0)
   const [isScrolledUp, setIsScrolledUp] = useState(false)
+
+  // Writes whatever output the current xterm has not seen yet, one write at a time.
+  const flushOutput = useCallback(function flush() {
+    const terminal = terminalRef.current
+    if (!terminal || !outputReadyRef.current || writeInFlightRef.current) return
+
+    const source = outputRef.current
+    const written = writtenRef.current
+    const read = written
+      ? source.readFrom(written.position, written.output === source ? written.epoch : -1)
+      : source.readFrom(source.start, source.epoch)
+    if (read.reset) terminal.reset()
+    const seen = { output: source, epoch: read.epoch, position: read.position }
+    if (!read.text) {
+      writtenRef.current = seen
+      return
+    }
+
+    writeInFlightRef.current = true
+    terminal.write(read.text, () => {
+      // A disposed xterm's callback says nothing about the one that replaced it.
+      if (terminalRef.current !== terminal) return
+      writtenRef.current = seen
+      writeInFlightRef.current = false
+
+      // After xterm finishes writing, re-check scroll position.
+      // New output may have pushed past viewport if user scrolled up.
+      const buf = terminal.buffer.active
+      setIsScrolledUp(buf.viewportY < buf.baseY)
+
+      flush()
+    })
+  }, [])
 
   useEffect(() => {
     onDataRef.current = onData
@@ -150,7 +183,7 @@ export function TerminalPane({
     // A new xterm (mount, font, cursor or renderer setting changed) starts empty: the output we already have is replayed by the
     // first successful fit (see `outputReadyRef`), so it is laid out at the real size. Set before any fit can run.
     terminalRef.current = terminal
-    writtenLengthRef.current = 0
+    writtenRef.current = null
     writeInFlightRef.current = false
     outputReadyRef.current = false
 
@@ -176,7 +209,7 @@ export function TerminalPane({
       }
       if (!outputReadyRef.current) {
         outputReadyRef.current = true
-        flushOutputRef.current()
+        flushOutput()
       }
     }
     const scheduler = createFitScheduler(runFit)
@@ -408,38 +441,10 @@ export function TerminalPane({
 
   // Write new output incrementally
   useEffect(() => {
-    targetOutputRef.current = rawOutput
-
-    const flushPendingOutput = () => {
-      const terminal = terminalRef.current
-      if (!terminal || !outputReadyRef.current || writeInFlightRef.current) return
-
-      const targetOutput = targetOutputRef.current
-      if (targetOutput.length < writtenLengthRef.current) {
-        terminal.reset()
-        writtenLengthRef.current = 0
-      }
-
-      if (targetOutput.length <= writtenLengthRef.current) return
-
-      const newData = targetOutput.slice(writtenLengthRef.current)
-      writeInFlightRef.current = true
-      terminal.write(newData, () => {
-        writtenLengthRef.current += newData.length
-        writeInFlightRef.current = false
-
-        // After xterm finishes writing, re-check scroll position.
-        // New output may have pushed past viewport if user scrolled up.
-        const buf = terminal.buffer.active
-        setIsScrolledUp(buf.viewportY < buf.baseY)
-
-        flushPendingOutput()
-      })
-    }
-
-    flushOutputRef.current = flushPendingOutput
-    flushPendingOutput()
-  }, [rawOutput])
+    outputRef.current = output
+    flushOutput()
+    return output.subscribe(flushOutput)
+  }, [output, flushOutput])
 
   return (
     <div

@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TerminalTile } from './TerminalTile'
+import { TerminalOutput } from '../../lib/terminalOutput'
 import type { AgentState } from '@shared/types'
 
 vi.mock('../Terminal/TerminalPane', () => ({
@@ -34,7 +35,7 @@ const agent: AgentState = {
 function renderTile() {
   const props = {
     agent,
-    rawOutput: '',
+    output: new TerminalOutput(),
     isExpanded: false,
     onToggleExpand: vi.fn(),
     onOpenInChat: vi.fn(),
