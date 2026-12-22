@@ -368,6 +368,19 @@ describe('EditorPanel markdown preview', () => {
     expect(screen.getByText('const a = 1')).toBeTruthy()
   })
 
+  it('opens links inside a diagram in the browser instead of navigating the window', async () => {
+    mermaidMock.render.mockResolvedValueOnce({
+      svg: '<svg data-testid="mermaid-svg"><a xlink:href="https://example.org/a"><text>Docs</text></a><text>Plain</text></svg>'
+    })
+    renderPanel('README.md', '```mermaid\nflowchart LR\n  A[Docs]\n```\n')
+    await screen.findByTestId('mermaid-svg')
+    // `fireEvent` returns false when the default action (following the link) was prevented.
+    expect(fireEvent.click(screen.getByText('Docs'))).toBe(false)
+    expect(window.hydra.openExternal).toHaveBeenCalledWith('https://example.org/a')
+    expect(fireEvent.click(screen.getByText('Plain'))).toBe(true)
+    expect(window.hydra.openExternal).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the source and the error when a mermaid block does not parse', async () => {
     renderPanel('README.md', '```mermaid\nbroken\n```\n')
     expect(await screen.findByText('Mermaid diagram could not be rendered')).toBeTruthy()
