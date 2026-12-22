@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use as_core::sessions::profiles;
 use as_core::usage::report::{REPORT_MAX_DAYS, REPORT_MIN_DAYS};
-use as_core::{AgentManager, MAX_CONCURRENT_AGENTS_HARD_LIMIT, ProviderId};
-use as_proto::message::PROTOCOL_VERSION;
+use as_core::{AgentManager, MAX_CONCURRENT_AGENTS_HARD_LIMIT, ManagerError, ProviderId};
+use as_proto::message::{ERROR_CODE_MAX_AGENTS, PROTOCOL_VERSION, RequestError};
 use as_proto::{DaemonStatus, HelloInfo, ProviderPreflight, Request, Response};
 
 use crate::services::Daemon;
@@ -15,7 +15,24 @@ mod p9;
 
 type Reply = Result<Response, String>;
 
-pub async fn handle(daemon: &Arc<Daemon>, client: u64, req: Request) -> Reply {
+pub async fn handle(
+    daemon: &Arc<Daemon>,
+    client: u64,
+    req: Request,
+) -> Result<Response, RequestError> {
+    let mut code = None;
+    dispatch(daemon, client, req, &mut code)
+        .await
+        .map_err(|message| RequestError { message, code })
+}
+
+/// `code` is set next to an error the client can act on.
+async fn dispatch(
+    daemon: &Arc<Daemon>,
+    client: u64,
+    req: Request,
+    code: &mut Option<String>,
+) -> Reply {
     let m = &daemon.manager;
     match req {
         Request::Hello { client_version } => {
@@ -62,9 +79,15 @@ pub async fn handle(daemon: &Arc<Daemon>, client: u64, req: Request) -> Reply {
                 .max_agents
                 .min(MAX_CONCURRENT_AGENTS_HARD_LIMIT);
             if m.active_count() >= max {
+                *code = Some(ERROR_CODE_MAX_AGENTS.into());
                 return Err(format!("Maximum concurrent agents ({max}) reached"));
             }
-            let created = m.create(payload).await.map_err(|e| e.to_string())?;
+            let created = m.create(payload).await.map_err(|e| {
+                if matches!(e, ManagerError::MaxAgents) {
+                    *code = Some(ERROR_CODE_MAX_AGENTS.into());
+                }
+                e.to_string()
+            })?;
             daemon.request_save();
             Ok(Response::Agent(Some(created)))
         }

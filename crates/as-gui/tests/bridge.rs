@@ -142,7 +142,7 @@ async fn requests_round_trip_as_protocol_json_and_events_are_forwarded() {
     let link = DaemonLink::new();
     // Before the first connection every request fails cleanly.
     assert_eq!(
-        link.request(req(Request::Ping)).await.unwrap_err(),
+        link.request(req(Request::Ping)).await.unwrap_err().message,
         "daemon not connected"
     );
     let (sink, mut rx) = channel_sink();
@@ -199,6 +199,7 @@ async fn requests_round_trip_as_protocol_json_and_events_are_forwarded() {
         link.request(json!({"type": "definitely_not_a_request"}))
             .await
             .unwrap_err()
+            .message
             .starts_with("invalid request")
     );
     run.abort();

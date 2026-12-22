@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use as_core::paths::Paths;
-use as_proto::{DaemonClient, Request};
+use as_proto::{DaemonClient, Request, RequestError};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
@@ -133,18 +133,23 @@ impl DaemonLink {
     }
 
     /// Send one request (JSON of `as_proto::Request`) and return the JSON of the `Response`.
-    /// Daemon errors come back as their message.
-    pub async fn request(&self, request: Value) -> Result<Value, String> {
-        let request: Request =
-            serde_json::from_value(request).map_err(|err| format!("invalid request: {err}"))?;
+    /// Daemon errors come back as their message, with the daemon's error code when it sent one.
+    pub async fn request(&self, request: Value) -> Result<Value, RequestError> {
+        let request: Request = serde_json::from_value(request)
+            .map_err(|err| RequestError::from(format!("invalid request: {err}")))?;
         let client = self
             .current()
-            .ok_or_else(|| "daemon not connected".to_string())?;
-        let response = client
-            .request(request)
-            .await
-            .map_err(|err| err.to_string())?;
-        serde_json::to_value(response).map_err(|err| format!("cannot encode response: {err}"))
+            .ok_or_else(|| RequestError::from("daemon not connected".to_string()))?;
+        let response =
+            client
+                .request(request)
+                .await
+                .map_err(|err| match err.downcast::<RequestError>() {
+                    Ok(refused) => refused,
+                    Err(other) => RequestError::from(other.to_string()),
+                })?;
+        serde_json::to_value(response)
+            .map_err(|err| RequestError::from(format!("cannot encode response: {err}")))
     }
 
     /// Connect, forward events, reconnect with backoff. Runs until the task is aborted.

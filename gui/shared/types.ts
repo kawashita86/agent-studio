@@ -214,7 +214,7 @@ export interface ClaudeProfile {
   isDefault: boolean
 }
 
-export const MAX_CONCURRENT_AGENTS_HARD_LIMIT = 10
+export const MAX_CONCURRENT_AGENTS_HARD_LIMIT = 30
 
 export const DEFAULT_CONFIG: AppConfig = {
   schemaVersion: 1,

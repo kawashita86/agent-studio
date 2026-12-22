@@ -7,7 +7,7 @@
 //! One JSON text frame per message:
 //! * client -> server `{"id": N, "request": <as_proto::Request JSON>}`; the special request `{"kind": "app_info"}` answers the shell's `AppInfo`,
 //!   `{"kind": "shell", "command": "log_event", "args": {..}}` runs the one shell command a browser may use (the renderer log).
-//! * server -> client `{"id": N, "result": <Response JSON>}` or `{"id": N, "error": "<message>"}`
+//! * server -> client `{"id": N, "result": <Response JSON>}` or `{"id": N, "error": "<message>", "code"?: "<error code>"}`
 //! * server -> client pushes `{"event": <Event JSON>}` and `{"status": {"connected": bool, "error"?: string}}`
 //!   (the current status is sent right after connecting).
 //!
@@ -28,6 +28,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
 use crate::link::{DaemonLink, Outbound, Sink};
+use as_proto::RequestError;
 
 /// Fan-out of the link's output to every connected WebSocket.
 #[derive(Clone)]
@@ -191,12 +192,18 @@ async fn serve_connection(
         tokio::spawn(async move {
             let result = match request.get("kind").and_then(Value::as_str) {
                 Some("app_info") => Ok(app_info),
-                Some("shell") => run_shell_command(&request),
+                Some("shell") => run_shell_command(&request).map_err(RequestError::from),
                 _ => link.request(request).await,
             };
             let reply = match result {
                 Ok(result) => json!({ "id": id, "result": result }),
-                Err(error) => json!({ "id": id, "error": error }),
+                Err(RequestError {
+                    message,
+                    code: None,
+                }) => json!({ "id": id, "error": message }),
+                Err(RequestError { message, code }) => {
+                    json!({ "id": id, "error": message, "code": code })
+                }
             };
             let _ = out_tx.send(reply.to_string());
         });

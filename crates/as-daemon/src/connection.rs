@@ -54,10 +54,13 @@ where
             None => break,
         };
         let reply = match codec::decode::<ClientMsg>(&bytes) {
-            Ok(ClientMsg::Request { id, req }) => ServerMsg::Response {
-                id,
-                result: handler::handle(&daemon, client, req).await,
-            },
+            Ok(ClientMsg::Request { id, req }) => {
+                let (result, code) = match handler::handle(&daemon, client, req).await {
+                    Ok(response) => (Ok(response), None),
+                    Err(err) => (Err(err.message), err.code),
+                };
+                ServerMsg::Response { id, result, code }
+            }
             Err(err) => {
                 tracing::warn!(client, %err, "malformed request");
                 error_response(request_id(&bytes), format!("malformed request: {err:#}"))
@@ -80,6 +83,7 @@ fn error_response(id: u64, message: String) -> ServerMsg {
     ServerMsg::Response {
         id,
         result: Err(message),
+        code: None,
     }
 }
 

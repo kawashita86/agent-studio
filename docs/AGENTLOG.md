@@ -641,3 +641,9 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - xterm only links `http(s)` targets unless `allowNonHttpProtocols` is set (needed for `mailto:`); with it every scheme
   reaches `activate`, so check the scheme there. The visible text can differ from the target: show the target on hover.
 - Never rely on `confirm`/`alert`/`prompt` or `window.open` in the webview, including a library's defaults.
+
+## Errors the window acts on carry a code (2026-12-22)
+
+- Errors the front end must act on need a code, not a text match: `ServerMsg::Response.code` (optional, `RequestError` on the Rust
+  side, `errorCode()` in `gui/src/bridge/protocol.ts`). A daemon older than the window sends none: keep showing the message.
+  `NewAgentDialog` had no error display at all (a refused creation only reached the log); show rejections where the user typed.

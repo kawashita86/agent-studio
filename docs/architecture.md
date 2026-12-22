@@ -26,9 +26,10 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
 * Frames: `tokio_util::codec::LengthDelimitedCodec` (u32 BE length, max frame 16 MB) carrying one JSON value each.
 * Messages (`as-proto`, adjacently tagged `{"type": "...", "payload": ...}`, snake_case names; `Vec<u8>` fields are base64):
   * client -> daemon: `ClientMsg::Request { id: u64, req: Request }`
-  * daemon -> client: `ServerMsg::Response { id, result: Result<Response, String> }` and
+  * daemon -> client: `ServerMsg::Response { id, result: Result<Response, String>, code? }` and
     `ServerMsg::Event(Event)` (pushed, no id). A frame that does not parse gets a `Response` with the request's id
-    (0 when unknown) and an error string; the connection stays open (an oversized/broken frame closes it).
+    (0 when unknown) and an error string; the connection stays open (an oversized/broken frame closes it). `code` is an optional machine-readable error
+    code next to an `Err` (today only `max-agents`, a `CreateAgent` refused by `maxAgents`); older peers omit or ignore it.
   * `Request` (P2): `Hello`, `Ping`, `ListAgents`, `GetAgent`, `CreateAgent`, `KillAgent`, `RemoveAgent`,
     `RestartAgent`, `SendInput` (submit queue), `SendRaw` (bytes), `Resize`, `Broadcast`, `RenameAgent`, `SetModel`,
     `ToggleYolo`, `SetGlobalYolo`, `Subscribe`, `Unsubscribe`, `GetConfig`, `UpdateConfig` (JSON patch), `Preflight`,
@@ -136,7 +137,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
 * **MCP server (P8, `as-daemon::mcp`)**: started with the daemon (`DaemonOptions::mcp`) on `127.0.0.1:<random port>` with
   `rmcp` 3.8 (streamable HTTP, sessions, mounted at `/mcp` of an `axum` router). Tools (Hydra's `hydra_*` renamed, same parameters
   and limits, input validated, errors are tool errors with `isError`): `studio_list_agents`, `studio_create_agent` (never a manager;
-  `projectDir` must be an existing absolute folder; respects `maxAgents`), `studio_send_prompt`, `studio_get_output` (recent output
+  `projectDir` must be an existing absolute folder; respects `maxAgents`, and the refusal suggests `studio_kill_agent`), `studio_send_prompt`, `studio_get_output` (recent output
   as plain text: escape sequences and control characters removed, `\r` redraws collapsed, last N lines, at most 100 000
   characters, the end is kept), `studio_broadcast`, `studio_kill_agent`, `studio_restart_agent`. **Auth**: every request needs
   `Authorization: Bearer <token>`; the token is random per daemon start (two v4 UUIDs), kept in memory and in the workspace's
@@ -244,8 +245,8 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 
 
 * **Shell (Rust, generic).** `as_gui::link::DaemonLink` owns one shared `DaemonClient`. Commands: `app_info`, `daemon_request`
-  (JSON of `Request` in, JSON of `Response` out, daemon errors as the rejection text, no per-method code), `daemon_status` and
-  `next_events` (below). At
+  (JSON of `Request` in, JSON of `Response` out, daemon errors as a `{ message, code? }` rejection, no per-method code),
+  `daemon_status` and `next_events` (below). At
   start, in the background (never blocking the window), it runs `ensure_daemon` (the GUI binary hosts the daemon: `current_exe daemon
   --home <root>`), queues every `Event` and every status change `{ connected, error? }` for the page. When the connection
   drops it reconnects with backoff (0.5 s doubling to 5 s) through `ensure_daemon` (so a stopped daemon is started again)
@@ -293,7 +294,7 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
     found by polling `GetGuiKeybindings`' `stamp` once a second.
 * **Dev bridge** (`agent-studio --dev-bridge [--home DIR]`, dev/test tool): no window, the same plumbing behind a WebSocket on
   `127.0.0.1:<random port>`; connections need `?token=<random token>`; one line `DEV_BRIDGE ws://127.0.0.1:<port> token=<token>` goes
-  to stdout. Frames: `{id, request}` -> `{id, result|error}`, pushes `{event}` / `{status}`. It lets the Vite UI run in a normal browser
+  to stdout. Frames: `{id, request}` -> `{id, result|error, code?}`, pushes `{event}` / `{status}`. It lets the Vite UI run in a normal browser
   (`?bridge=...&token=...`) against a real daemon in a temp home, for browser automation and screenshots. Several tabs share the shell's
   one daemon connection (and its subscriptions). Besides protocol requests it answers `{"kind":"shell","command":"log_event","args":{"event":{..}}}` (the renderer log); no
   other shell command exists there.

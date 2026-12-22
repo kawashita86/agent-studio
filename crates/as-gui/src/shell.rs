@@ -34,7 +34,7 @@ fn app_info(paths: tauri::State<'_, Paths>) -> AppInfo {
 async fn daemon_request(
     link: tauri::State<'_, Arc<DaemonLink>>,
     request: serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, as_proto::RequestError> {
     link.request(request).await
 }
 
@@ -107,7 +107,7 @@ async fn run_quit_flow(app: tauri::AppHandle) {
     let link = app.state::<Arc<DaemonLink>>().inner().clone();
     let answer =
         match tokio::time::timeout(STATUS_TIMEOUT, link.request(quit::status_request())).await {
-            Ok(answer) => answer,
+            Ok(answer) => answer.map_err(|err| err.message),
             Err(_) => Err("the daemon did not answer in time".to_string()),
         };
     match quit::decide_close(&answer) {

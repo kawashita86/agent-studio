@@ -2667,7 +2667,7 @@ mod tests {
         }
         for _ in 0..20 {
             let err = manager.create(payload()).await.unwrap_err();
-            assert_eq!(err.to_string(), "Maximum concurrent agents (10) reached");
+            assert_eq!(err.to_string(), "Maximum concurrent agents (30) reached");
             assert_eq!(manager.active_count(), MAX_CONCURRENT_AGENTS_HARD_LIMIT);
         }
         assert_eq!(backend.spawn_count(), MAX_CONCURRENT_AGENTS_HARD_LIMIT);

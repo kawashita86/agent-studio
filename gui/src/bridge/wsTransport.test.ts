@@ -49,6 +49,10 @@ describe('createWsTransport', () => {
     socket.receive({ id: 1, result: { type: 'pong' } })
     expect(await first).toEqual({ type: 'pong' })
     await expect(second).rejects.toThrow(new Error('invalid request: x'))
+    const third = transport.request({ type: 'create_agent' })
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(3))
+    socket.receive({ id: 3, error: 'full', code: 'max-agents' })
+    await expect(third).rejects.toMatchObject({ message: 'full', code: 'max-agents' })
   })
 
   it('delivers events and status pushes and remembers the last status', async () => {

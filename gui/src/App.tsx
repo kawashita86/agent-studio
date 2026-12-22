@@ -46,6 +46,7 @@ import { McpView } from './components/Mcp/McpView'
 import { nextLayout, normalizeLayout, shortcutTitle } from './components/Overview/layout'
 import { ShortcutsOverlay } from './components/Shortcuts/ShortcutsOverlay'
 import { ConfirmDialog } from './components/shared/ConfirmDialog'
+import { useAgentLimit } from './hooks/useAgentLimit'
 import styles from './App.module.css'
 
 interface PersistedWorkspaceUiState {
@@ -160,6 +161,14 @@ export default function App() {
     resizeTerminal,
     broadcastInput
   } = useAgents(persistedUi.selectedAgentId)
+  const agentLimit = useAgentLimit({
+    agents: agentList,
+    snapshot: overview.snapshot,
+    maxAgents: config.maxAgents,
+    createAgent,
+    killAgent,
+    updateConfig
+  })
 
   const { viewMode, setViewMode, toggleViewMode } = useViewMode(
     persistedUi.viewMode ?? config.defaultViewMode
@@ -978,11 +987,12 @@ export default function App() {
           claudeProfileByProject={config.claudeProfileByProject}
           onSubmit={async (payload) => {
             if (!(await ensurePreflightReady())) return
-            await createAgent(payload)
-            // createAgent selects the new agent: show it in Chat, not in the Grid.
-            setViewMode('chat')
-            setShowNewAgent(false)
-            setNewAgentPrefillDir(null)
+            await agentLimit.create(payload, () => {
+              // createAgent selects the new agent: show it in Chat, not in the Grid.
+              setViewMode('chat')
+              setShowNewAgent(false)
+              setNewAgentPrefillDir(null)
+            })
           }}
           onClose={() => {
             setShowNewAgent(false)
@@ -990,6 +1000,8 @@ export default function App() {
           }}
         />
       )}
+
+      {agentLimit.dialog}
 
       {showHeadless && (
         <HeadlessPanel

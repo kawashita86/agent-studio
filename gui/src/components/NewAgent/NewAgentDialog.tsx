@@ -23,7 +23,8 @@ interface NewAgentDialogProps {
   knownProjectDirs?: string[]
   /** Per-project Claude profile mapping (config `claudeProfileByProject`), used to preselect the profile. */
   claudeProfileByProject?: Record<string, string>
-  onSubmit: (payload: CreateAgentPayload) => void
+  /** A rejection is shown in the dialog, which keeps what was typed. */
+  onSubmit: (payload: CreateAgentPayload) => void | Promise<void>
   onClose: () => void
 }
 
@@ -54,6 +55,7 @@ export function NewAgentDialog({
   const [isLoadingSessions, setIsLoadingSessions] = useState(false)
   const [sessionSearch, setSessionSearch] = useState('')
   const [selectedSessionId, setSelectedSessionId] = useState('')
+  const [submitError, setSubmitError] = useState<string | null>(null)
   const { providerModels, getDefaultModel, getModelOption } = useRuntimeProviderModels()
   const claudeProfiles = useClaudeProfiles()
   // `null` until the user picks one: the preselection then follows the project directory.
@@ -151,7 +153,8 @@ export function NewAgentDialog({
     if (resumeExisting && !selectedSessionId) return
     if (!effectiveModel) return
 
-    onSubmit({
+    setSubmitError(null)
+    const submitted = onSubmit({
       name: name.trim(),
       projectDir: isManager ? '' : projectDir.trim(),
       provider,
@@ -165,6 +168,7 @@ export function NewAgentDialog({
       isManager,
       workMode
     })
+    void Promise.resolve(submitted).catch((err: unknown) => setSubmitError(err instanceof Error ? err.message : String(err)))
   }
 
   const handleBrowse = async () => {
@@ -659,6 +663,12 @@ export function NewAgentDialog({
             />
           </div>
         </div>
+
+        {submitError && (
+          <p className={styles.submitError} role="alert">
+            {submitError}
+          </p>
+        )}
 
         <div className={styles.footer}>
           <button className={styles.cancelBtn} type="button" onClick={onClose}>

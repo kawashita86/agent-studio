@@ -210,7 +210,7 @@ impl StudioTools {
         let max = (self.max_agents)();
         if self.manager.active_count() >= max {
             return fail(format!(
-                "Failed to create agent: maximum concurrent agents ({max}) reached"
+                "Failed to create agent: maximum concurrent agents ({max}) reached. {LIMIT_HINT}"
             ));
         }
         let payload = CreateAgentPayload {
@@ -374,8 +374,16 @@ fn status_str(status: as_core::AgentStatus) -> String {
         .unwrap_or_default()
 }
 
+/// What the manager agent can do about a refused creation.
+const LIMIT_HINT: &str = "You can stop an idle agent first with studio_kill_agent (it stays in the \
+list and studio_restart_agent starts it again), then retry. Check with studio_get_output that it is \
+not working or waiting for the user.";
+
 fn describe(err: &ManagerError) -> String {
-    err.to_string()
+    match err {
+        ManagerError::MaxAgents => format!("{err}. {LIMIT_HINT}"),
+        _ => err.to_string(),
+    }
 }
 
 #[tool_handler]

@@ -99,7 +99,7 @@ replaced by the defaults.
 | `defaultProvider` | `"claude"` | provider preselected for new agents (`claude`, `codex`, `opencode`) |
 | `defaultModel` | `"sonnet"` | model preselected for new agents |
 | `globalYolo` | `false` | skip permission prompts for every new agent |
-| `maxAgents` | `8` | agents with a running process at once (hard limit 10) |
+| `maxAgents` | `8` | agents with a running process at once (hard limit 30) |
 | `theme` | `"midnight"` | `light`, `dark` or `midnight` |
 | `defaultViewMode` | `"chat"` | view at start: `chat`, `grid`, `overview` |
 | `overviewLayout` | `"inbox"` | Overview layout: `inbox`, `cockpit`, `board` |

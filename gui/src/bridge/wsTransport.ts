@@ -41,7 +41,7 @@ export function createWsTransport(url: string, token: string, WS: typeof WebSock
       waiters.clear()
     }
     ws.onmessage = (message) => {
-      let data: { id?: number; result?: unknown; error?: string; event?: ProtoEvent; status?: DaemonStatus }
+      let data: { id?: number; result?: unknown; error?: string; code?: string; event?: ProtoEvent; status?: DaemonStatus }
       try {
         data = JSON.parse(String(message.data))
       } catch {
@@ -51,7 +51,7 @@ export function createWsTransport(url: string, token: string, WS: typeof WebSock
         const waiter = pending.get(data.id)
         if (!waiter) return
         pending.delete(data.id)
-        if (data.error !== undefined) waiter.reject(new Error(data.error))
+        if (data.error !== undefined) waiter.reject(toError({ message: data.error, code: data.code }))
         else waiter.resolve(data.result)
       } else if (data.event) {
         for (const cb of [...eventListeners]) cb(data.event)

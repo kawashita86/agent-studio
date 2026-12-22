@@ -5,4 +5,9 @@ import type { Response } from "./Response";
 /**
  * daemon -> client.
  */
-export type ServerMsg = { "type": "response", "payload": { id: number, result: { Ok : Response } | { Err : string }, } } | { "type": "event", "payload": Event };
+export type ServerMsg = { "type": "response", "payload": { id: number, result: { Ok : Response } | { Err : string }, 
+/**
+ * Code of an `Err` result (see [`ERROR_CODE_MAX_AGENTS`]). Optional on both sides: an
+ * older peer leaves it out or ignores it, so it needs no protocol bump.
+ */
+code?: string, } } | { "type": "event", "payload": Event };
