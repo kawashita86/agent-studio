@@ -6,7 +6,7 @@ unchanged. Layers:
 | File | Role |
 |------|------|
 | `transport.ts` | `Transport { request, onEvent }` (Hydra level) and `RawTransport` (protocol level + `onStatus`/`status`), `selectRawTransport()` / `selectTransport()` |
-| `tauriTransport.ts` | desktop raw transport: `invoke('app_info')`, `invoke('daemon_request', { request })`, `daemon-event`, `daemon-status`, `daemon_status`, plus `shell` (below) |
+| `tauriTransport.ts` | desktop raw transport: `invoke('app_info')`, `invoke('daemon_request', { request })`, the `next_events` pull loop, `daemon_status`, plus `shell` (below) |
 | `wsTransport.ts` | browser dev raw transport: `?bridge=ws://127.0.0.1:PORT&token=T` -> the `agent-studio --dev-bridge` WebSocket; its `shell` only offers `log_event` |
 | `daemonApi.ts` | **the mapping layer**: Hydra method -> `as-proto` request, daemon event -> Hydra `on*` channel; unwired methods fall through to the mock |
 | `mappers.ts` | pure shape adapters (preflight, notification, MCP status, config defaults + GUI-only keys) |
@@ -33,8 +33,11 @@ Two wire formats:
   `{ channel: '<onXxx name>', args: [...] }`; `{ kind: 'app_info' }` asks for the shell's `AppInfo`.
 * **Protocol level** (`daemonApi.ts` <-> shell): the JSON of `as_proto::Request` / `Response` / `Event` (`{ type, payload }`, snake_case
   type names, snake_case message fields, camelCase domain structs, base64 bytes). The Rust shell is generic and has no per-method code:
-  `daemon_request(request) -> response` (a daemon error rejects with its message), events on `daemon-event`, connection state on
-  `daemon-status` (`{ connected, error? }`; `connected: true` again after a drop means "subscriptions are gone, start over").
+  `daemon_request(request) -> response` (a daemon error rejects with its message). Events and connection state are **pulled**:
+  `next_events({ session }) -> [{ event } | { status }]`, in order (`status` = `{ connected, error? }`; `connected: true` again after a
+  drop means "subscriptions are gone, start over"). `session` is made up by the page load; a newer one takes the queue over. It is a
+  long poll (empty batch after 25 s, batches of about 1 MB), and when more than about 16 MB wait the shell drops them and sends a
+  disconnected then the current status, so the page re-subscribes. Never push the stream with `emit` or a `Channel` (see AGENTLOG).
   The dev bridge frames the same thing over a WebSocket (`crates/as-gui/src/devbridge.rs`).
 
 ### How the layer behaves

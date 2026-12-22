@@ -244,12 +244,19 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 
 
 * **Shell (Rust, generic).** `as_gui::link::DaemonLink` owns one shared `DaemonClient`. Commands: `app_info`, `daemon_request`
-  (JSON of `Request` in, JSON of `Response` out, daemon errors as the rejection text, no per-method code) and `daemon_status`. At
+  (JSON of `Request` in, JSON of `Response` out, daemon errors as the rejection text, no per-method code), `daemon_status` and
+  `next_events` (below). At
   start, in the background (never blocking the window), it runs `ensure_daemon` (the GUI binary hosts the daemon: `current_exe daemon
-  --home <root>`), forwards every `Event` as `daemon-event` and announces `daemon-status` `{ connected, error? }`. When the connection
+  --home <root>`), queues every `Event` and every status change `{ connected, error? }` for the page. When the connection
   drops it reconnects with backoff (0.5 s doubling to 5 s) through `ensure_daemon` (so a stopped daemon is started again)
   and announces `connected: true`, which is the front end's cue to re-subscribe. Data dir: `AGENT_STUDIO_HOME` or `--home <dir>`.
   Closing the window stops the daemon only when no agent runs (see the quit flow).
+* **Events are pulled** (`as_gui::event_queue`). The page calls `next_events { session }` in one loop (`tauriTransport.ts`) and gets
+  the queued `{ event }` / `{ status }` items in order: at once, or when something arrives, or an empty batch after 25 s; about
+  1 MB per batch. `emit` and `Channel` are not used for this, because Tauri runs them as `eval` scripts that WebKitGTK retains.
+  A new `session` (page reload) takes over: the older request is released, queued events are dropped (the new page reads the state
+  itself) and the latest queued status is kept. More than about 16 MB waiting: the queue is dropped and the page gets a
+  disconnected then the current status, which makes it re-subscribe (the dropped terminal output is not replayed to open panes).
 * **Subscriptions** live in the TypeScript layer (`daemonApi.ts` / `streams.ts`): the GUI subscribes every non-idle agent (the daemon
   pushes output only to subscribed connections), serves `getAgentBuffer` from `Subscribe`'s buffer, forgets removed agents and resubscribes
   after a reconnect. It reports window focus with `ClientFocus`, so OS notifications appear only while the GUI is unfocused.

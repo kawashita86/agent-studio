@@ -616,10 +616,23 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 
 ## Terminal output must not live in React state (2026-12-22)
 
-- Hydra's `useAgents` keeps each agent's whole output in state and concatenates on every flush, never trimming: with 7 busy agents
-  the WebKit process went from 240 MB to 794 MB in 3 minutes. Put output in a `TerminalOutput` (`gui/src/lib/terminalOutput.ts`,
+- Hydra's `useAgents` keeps each agent's whole output in state and concatenates on every flush, never trimming: the renderer's
+  memory and render cost grow with the total output. Put output in a `TerminalOutput` (`gui/src/lib/terminalOutput.ts`,
   capped at 2,000,000 characters) and let the pane subscribe to it; render code asks `useHasOutput` for the only thing it needs.
   Never add output to state, and do not assume a terminal's text is a growing prefix: track (epoch, position).
+- This was only part of the window's memory growth with busy agents: see the next entry.
+
+## Never stream through `emit` or a `Channel` in Tauri on WebKitGTK (2026-12-22)
+
+- Tauri 2.12 delivers `emit` with `webview.eval(...)` of a new script that contains the payload, and in WebKitGTK that memory is
+  not given back. Measured in the real window with 7 busy fake agents and one terminal open: v0.1.8 reached 3.2 GB after 90 s
+  (483 MB printed); with capped output but still `emit`, 919 MB and rising in a straight line (91 MB printed); pulling, 490-630 MB
+  up and down (417 MB printed). `tauri::ipc::Channel` also uses `eval` for payloads under 8 KB.
+- Judge such a fix over several garbage collections: for the first minute a healthy build grows like a leaking one. `JSC_logGC=1`
+  in the app's environment prints the collections (`v=` is the live heap).
+- Let the page pull: an async command's answer is a `fetch` response of the `ipc:` protocol, no `eval`
+  (`next_events`, `crates/as-gui/src/event_queue.rs`). `emit` is fine only for rare, small things (`confirm-quit`).
+- A bare `connected: true` does not make the bridge re-subscribe when it already is connected: send a disconnected status first.
 
 ## xterm's default OSC 8 link handler does nothing in Tauri (2026-12-22)
 

@@ -1,13 +1,14 @@
 //! Agent Studio desktop shell.
 //!
 //! The shell stays thin: it hosts the React front end (`gui/`), answers a few native questions (`app_info`) and, from G1 on,
-//! forwards daemon requests and events (`daemon_request`, `daemon-event`). The same binary also *is* the daemon when started
+//! forwards daemon requests and events (`daemon_request`, `next_events`). The same binary also *is* the daemon when started
 //! as `<exe> daemon --home <dir>` (that is how `as_proto::lifecycle::ensure_daemon` spawns it), see [`parse_args`].
 //!
 //! This library deliberately does **not** use `tauri`: test binaries that link Tauri fail to start on Windows (missing
 //! side-by-side manifest), so everything unit-testable lives here and the Tauri glue lives in `shell.rs` (bin only).
 
 pub mod devbridge;
+pub mod event_queue;
 pub mod gui_log;
 pub mod link;
 pub mod logging;

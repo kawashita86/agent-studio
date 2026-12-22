@@ -17,7 +17,7 @@ use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Connection state shown to the user (`daemon-status` event, `daemon_status` command).
+/// Connection state shown to the user (`next_events` and `daemon_status` commands).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DaemonStatus {
     pub connected: bool,
@@ -53,7 +53,8 @@ impl DaemonStatus {
 }
 
 /// What the link pushes to the front end.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Outbound {
     /// JSON of an `as_proto::Event` (`{"type": "...", "payload": ...}`).
     Event(Value),
