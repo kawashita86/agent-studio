@@ -6,6 +6,14 @@ Agent Studio is a desktop app (Rust + [Tauri 2](https://tauri.app), React front 
 side, each in its own pseudo-terminal and grouped by project. A background daemon (hosted by the same binary) owns the agents, so they
 keep working while the window is closed.
 
+![Overview: which agents need you, what happened in the last hour, and all sessions](docs/images/overview.png)
+
+| Chat | Grid |
+|------|------|
+| ![One agent in a full terminal](docs/images/chat.png) | ![Several agents side by side](docs/images/grid.png) |
+
+*Screenshots show the built-in demo data.*
+
 ## Modern Workspace
 
 Chat, Grid and Overview share the Modern Workspace layout, including persistent project navigation, compact toolbars, framed terminals and dashboard cards. All existing agent, editor, Git and terminal controls remain available.
@@ -200,4 +208,4 @@ See [docs/README.md](docs/README.md) for the index (architecture, porting map an
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). Parts come from other MIT projects: see [NOTICE.md](NOTICE.md).
