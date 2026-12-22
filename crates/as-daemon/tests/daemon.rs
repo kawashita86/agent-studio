@@ -45,6 +45,7 @@ fn options(backend: &FakePtyBackend) -> DaemonOptions {
         overview_config_dirs: Some(Vec::new()),
         // Never the developer's real logs, credentials or the network.
         usage: true,
+        claude_status_line: false,
         mcp: true,
         updates: false,
         update_http: None,
@@ -1014,16 +1015,15 @@ struct ReleaseHttp {
     calls: std::sync::atomic::AtomicUsize,
 }
 
-impl as_core::usage::limits_client::HttpClient for ReleaseHttp {
+impl as_core::http::HttpClient for ReleaseHttp {
     fn get(
         &self,
-        request: &as_core::usage::limits_client::HttpRequest,
-    ) -> Result<as_core::usage::limits_client::HttpResponse, as_core::usage::limits_client::HttpError>
-    {
+        request: &as_core::http::HttpRequest,
+    ) -> Result<as_core::http::HttpResponse, as_core::http::HttpError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // A public endpoint: no credential is ever sent.
-        assert_eq!(request.bearer.expose(), "");
-        Ok(as_core::usage::limits_client::HttpResponse {
+        assert!(!request.headers.iter().any(|(k, _)| k == "Authorization"));
+        Ok(as_core::http::HttpResponse {
             status: 200,
             retry_after: None,
             body: serde_json::json!({

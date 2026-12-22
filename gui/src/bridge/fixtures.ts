@@ -204,6 +204,7 @@ export function mockUsageState(): UsageState {
         configDir: '~/.claude',
         plan: 'Max',
         status: 'ok',
+        reason: null,
         windows: [
           win('session', 'session', '5-hour window', 42, 2 * 3_600_000 + 10 * 60_000),
           win('weekly', 'weekly', 'Weekly', 78, 3 * 86_400_000)

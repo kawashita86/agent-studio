@@ -3,11 +3,6 @@ use std::thread;
 use std::time::Duration;
 
 use super::*;
-use crate::usage::credentials::{CredentialResult, Secret};
-use crate::usage::limits_client::{
-    ClaudeLimitsClientOptions, ClientProfile, CredentialReader, HttpClient, HttpError, HttpRequest,
-    HttpResponse,
-};
 use crate::usage::types::ProfileStatus;
 
 const T0: i64 = 1_792_749_600_000; // 2026-10-23T10:00:00Z
@@ -186,38 +181,13 @@ fn scans_every_60_seconds() {
 }
 
 #[test]
-fn polls_limits_every_5_minutes_or_every_60_seconds_while_visible() {
+fn reads_the_plan_limits_on_every_tick() {
     let rig = make();
     rig.service.start();
     rig.service.tick();
-    assert_eq!(rig.polls(), 1);
-    rig.advance(LIMITS_INTERVAL_MS - 10_000);
+    rig.advance(1_000);
     rig.service.tick();
-    assert_eq!(rig.polls(), 1);
-    rig.advance(10_000);
-    rig.service.tick();
-    assert_eq!(rig.polls(), 2);
-
-    // a surface becomes visible with a stale poll: fetched at once on the next tick
-    rig.advance(60_000);
-    rig.service.set_visible(true);
-    rig.service.tick();
-    assert_eq!(rig.polls(), 3);
-    // visible: every 60 s
-    rig.advance(30_000);
-    rig.service.tick();
-    assert_eq!(rig.polls(), 3);
-    rig.advance(30_000);
-    rig.service.tick();
-    assert_eq!(rig.polls(), 4);
-    // hidden again: back to 5 minutes
-    rig.service.set_visible(false);
-    rig.advance(2 * 60_000);
-    rig.service.tick();
-    assert_eq!(rig.polls(), 4);
-    rig.advance(LIMITS_INTERVAL_MS);
-    rig.service.tick();
-    assert_eq!(rig.polls(), 5);
+    assert_eq!((rig.scans(), rig.polls()), (1, 2));
 }
 
 #[test]
@@ -237,6 +207,7 @@ fn profile(plan: &str) -> ClaudeProfileLimits {
         config_dir: "/c".into(),
         plan: Some(plan.into()),
         status: ProfileStatus::Ok,
+        reason: None,
         windows: vec![],
         fetched_at: Some(1),
         checked_at: 1,
@@ -338,54 +309,4 @@ fn report_days_are_clamped() {
             .len(),
         90
     );
-}
-
-// ── the state never carries the OAuth token ─────────────────────────────────
-
-struct OkHttp;
-impl HttpClient for OkHttp {
-    fn get(&self, _r: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        Ok(HttpResponse {
-            status: 200,
-            retry_after: None,
-            body: r#"{"five_hour":{"utilization":42,"resets_at":"2026-10-23T14:00:00Z"}}"#.into(),
-        })
-    }
-}
-struct TokenCreds;
-impl CredentialReader for TokenCreds {
-    fn read(&self, _d: &std::path::Path, _default: bool) -> CredentialResult {
-        CredentialResult::Ok {
-            token: Secret::new("sk-ant-oat01-SECRET-TOKEN-VALUE"),
-            expires_at: Some(T0 + 3_600_000),
-            plan: Some("Max".into()),
-            identity: "id".into(),
-        }
-    }
-}
-
-#[test]
-fn the_usage_state_never_contains_the_oauth_token() {
-    let client = ClaudeLimitsClient::new(ClaudeLimitsClientOptions {
-        profiles: Box::new(|| {
-            vec![ClientProfile {
-                config_dir: "/home/u/.claude".into(),
-                label: "default".into(),
-                is_default: true,
-            }]
-        }),
-        http: Arc::new(OkHttp),
-        credentials: Arc::new(TokenCreds),
-        now: Box::new(|| T0),
-        version: None,
-    });
-    let service = UsageService::new(UsageServiceOptions {
-        store: Arc::new(FakeStore::default()),
-        limits: Arc::new(client),
-        now: Box::new(|| T0),
-    });
-    let state = service.refresh();
-    assert!(!state.claude[0].windows.is_empty());
-    let json = serde_json::to_string(&state).unwrap();
-    assert!(!json.contains("SECRET-TOKEN") && !json.contains("sk-ant"));
 }

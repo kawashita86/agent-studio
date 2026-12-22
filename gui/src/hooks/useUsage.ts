@@ -67,7 +67,7 @@ export function useUsageSummary(
 
 const KEEP_ALIVE_MS = 30_000
 
-/** While `active`, tells the service a usage surface is visible (now and every 30 s) so it refreshes the limits faster. */
+/** While `active`, tells the service a usage surface is visible (now and every 30 s) so it reads the limits at once. */
 export function useUsageVisibility(active: boolean): void {
   useEffect(() => {
     if (!active) return

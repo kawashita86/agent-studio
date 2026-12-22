@@ -204,19 +204,61 @@ pub struct LimitWindow {
     pub resets_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+/// Wire values only grow through [`LimitsReason`]: a window of an older version must still decode
+/// what a newer daemon sends, so a new situation is a reason, not a new status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProfileStatus {
     Ok,
     NotSignedIn,
-    Expired,
+    /// No figures, see `reason`.
     Unavailable,
-    RateLimited,
-    Error,
-    KeychainDenied,
+    /// Anything else another version of the daemon sends.
+    Unknown,
 }
 
-/// Plan limits of one Claude profile. Only percentages, times and labels: never a credential.
+// By hand: `ts-rs` warns about the serde attributes that would do this.
+impl<'de> Deserialize<'de> for ProfileStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "ok" => Self::Ok,
+            "not-signed-in" => Self::NotSignedIn,
+            "unavailable" => Self::Unavailable,
+            _ => Self::Unknown,
+        })
+    }
+}
+
+/// Why a profile is [`ProfileStatus::Unavailable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum LimitsReason {
+    /// No Claude agent of the account has had a reply yet.
+    Waiting,
+    /// A session got a reply without plan limits (e.g. an API key).
+    NoPlanLimits,
+    /// The user's own status line is left in charge.
+    OwnStatusLine,
+    /// `disableAllHooks` also turns status lines off.
+    HooksDisabled,
+    /// A reason this version does not know.
+    Unknown,
+}
+
+// By hand: `ts-rs` warns about the serde attributes that would do this.
+impl<'de> Deserialize<'de> for LimitsReason {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "waiting" => Self::Waiting,
+            "no-plan-limits" => Self::NoPlanLimits,
+            "own-status-line" => Self::OwnStatusLine,
+            "hooks-disabled" => Self::HooksDisabled,
+            _ => Self::Unknown,
+        })
+    }
+}
+
+/// Plan limits of one Claude profile. Only percentages, times and labels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeProfileLimits {
@@ -225,11 +267,12 @@ pub struct ClaudeProfileLimits {
     pub config_dir: String,
     pub plan: Option<String>,
     pub status: ProfileStatus,
-    /// Last good values when `status` is not `Ok` (may be empty).
+    #[serde(default)]
+    pub reason: Option<LimitsReason>,
     pub windows: Vec<LimitWindow>,
-    /// When `windows` were fetched.
+    /// When Claude Code last reported `windows`.
     pub fetched_at: Option<i64>,
-    /// Last attempt.
+    /// Same as `fetched_at` (0 when none); older windows expect it.
     pub checked_at: i64,
 }
 
@@ -261,4 +304,44 @@ pub struct UsageState {
     /// Bumps whenever the store's data changed; clients refetch summaries when it changes.
     pub data_version: u64,
     pub updated_at: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_of_other_versions_decode() {
+        // What an older daemon sends: a status that is gone and no `reason`.
+        let old: ClaudeProfileLimits = serde_json::from_str(
+            r#"{"account":"a","configDir":"/c","plan":null,"status":"keychain-denied",
+                "windows":[],"fetchedAt":null,"checkedAt":1}"#,
+        )
+        .unwrap();
+        assert_eq!((old.status, old.reason), (ProfileStatus::Unknown, None));
+        for status in [
+            ProfileStatus::Ok,
+            ProfileStatus::NotSignedIn,
+            ProfileStatus::Unavailable,
+        ] {
+            let text = serde_json::to_string(&status).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ProfileStatus>(&text).unwrap(),
+                status
+            );
+        }
+        for reason in [
+            LimitsReason::Waiting,
+            LimitsReason::NoPlanLimits,
+            LimitsReason::OwnStatusLine,
+            LimitsReason::HooksDisabled,
+        ] {
+            let text = serde_json::to_string(&reason).unwrap();
+            assert_eq!(serde_json::from_str::<LimitsReason>(&text).unwrap(), reason);
+        }
+        assert_eq!(
+            serde_json::from_str::<LimitsReason>("\"later\"").unwrap(),
+            LimitsReason::Unknown
+        );
+    }
 }

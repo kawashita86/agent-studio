@@ -20,6 +20,7 @@ export function profile(account: string, over: Partial<ClaudeProfileLimits> = {}
     configDir: `/home/u/.claude-${account}`,
     plan: 'Pro',
     status: 'ok',
+    reason: null,
     windows: [
       win(account, 'session', 29, NOW + 108 * 60_000),
       win(account, 'weekly', 4, NOW + 4 * 86_400_000)
@@ -37,7 +38,7 @@ export function usageState(over: Partial<UsageState> = {}): UsageState {
       profile('alternative', {
         windows: [win('alternative', 'session', 20, NOW + 3_600_000), win('alternative', 'weekly', 26, NOW + 3 * 86_400_000)]
       }),
-      profile('work', { plan: null, status: 'expired', windows: [], fetchedAt: null })
+      profile('work', { plan: null, status: 'unavailable', reason: 'waiting', windows: [], fetchedAt: null })
     ],
     codex: null,
     indexing: { indexing: false, progress: null, lastScanAt: NOW - 60_000 },

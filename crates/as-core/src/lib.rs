@@ -9,6 +9,7 @@ pub mod fs;
 pub mod git;
 pub mod gui_keybindings;
 pub mod headless;
+pub mod http;
 pub mod hydra_import;
 pub mod mcp;
 pub mod open_in;

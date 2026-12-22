@@ -1,11 +1,11 @@
-//! Daemon-side owner of the usage store and the Claude limits client (Hydra
+//! Daemon-side owner of the usage store and the Claude plan limits (Hydra
 //! `electron/usage/UsageService.ts`). Synchronous and clock-injected: the daemon calls
 //! [`UsageService::tick`] every few seconds from a blocking thread and the service decides what is
 //! due; listeners get a [`UsageState`] whenever something a client shows changed.
 //!
-//! Cadence: scan the logs every 60 s; poll the plan limits every 5 min, every 60 s while a client
-//! shows a usage surface ([`UsageService::set_visible`]), and once more after a Claude agent went
-//! from working to idle (throttled to 60 s, [`UsageService::notify_agent_idle`]).
+//! Cadence: scan the logs every 60 s and after a Claude agent went from working to idle (throttled
+//! to 60 s, [`UsageService::notify_agent_idle`]); read the plan limits, which are local files, on
+//! every tick.
 
 use std::sync::Arc;
 
@@ -13,7 +13,6 @@ use chrono::Local;
 use parking_lot::Mutex;
 
 use super::codex_line::CodexParsedLimits;
-use super::limits_client::ClaudeLimitsClient;
 use super::report::{
     REPORT_MAX_DAYS, REPORT_MIN_DAYS, UsageReport, UsageReportProvider, build_usage_report,
 };
@@ -58,24 +57,13 @@ impl UsageStoreLike for UsageStore {
     }
 }
 
-/// The slice of [`ClaudeLimitsClient`] the service uses.
+/// Where the Claude plan limits come from (see `status_line::reader`).
 pub trait ClaudeLimitsLike: Send + Sync {
     fn refresh(&self) -> Vec<ClaudeProfileLimits>;
     fn current(&self) -> Vec<ClaudeProfileLimits>;
 }
 
-impl ClaudeLimitsLike for ClaudeLimitsClient {
-    fn refresh(&self) -> Vec<ClaudeProfileLimits> {
-        ClaudeLimitsClient::refresh(self)
-    }
-    fn current(&self) -> Vec<ClaudeProfileLimits> {
-        ClaudeLimitsClient::current(self)
-    }
-}
-
 pub const SCAN_INTERVAL_MS: i64 = 60_000;
-pub const LIMITS_INTERVAL_MS: i64 = 5 * 60_000;
-pub const LIMITS_VISIBLE_INTERVAL_MS: i64 = 60_000;
 pub const IDLE_THROTTLE_MS: i64 = 60_000;
 pub const PROGRESS_EMIT_MS: i64 = 500;
 
@@ -92,7 +80,6 @@ struct Sched {
     started: bool,
     visible: bool,
     last_scan_at: Option<i64>,
-    last_limits_at: Option<i64>,
     last_idle_at: Option<i64>,
     last_progress_emit_at: Option<i64>,
     data_version: u64,
@@ -136,7 +123,6 @@ impl UsageService {
         let mut s = self.sched.lock();
         s.started = true;
         s.last_scan_at = None;
-        s.last_limits_at = None;
     }
 
     pub fn stop(&self) {
@@ -144,8 +130,7 @@ impl UsageService {
         self.store.stop(); // flushes the cache
     }
 
-    /// A client shows (or stopped showing) a usage surface: the limits are polled every 60 s
-    /// instead of every 5 min while it does. Follow with a `tick` to poll at once.
+    /// A client shows (or stopped showing) a usage surface. Follow with a `tick` to read at once.
     pub fn set_visible(&self, visible: bool) {
         self.sched.lock().visible = visible;
     }
@@ -154,30 +139,20 @@ impl UsageService {
         self.sched.lock().visible
     }
 
-    /// Does whatever is due: the log scan and the limits poll. Blocking.
+    /// Reads the plan limits and scans the logs when that is due. Blocking.
     pub fn tick(&self) {
         let now = self.now();
-        let (scan_due, limits_due) = {
+        let scan_due = {
             let s = self.sched.lock();
             if !s.started {
                 return;
             }
-            let every = if s.visible {
-                LIMITS_VISIBLE_INTERVAL_MS
-            } else {
-                LIMITS_INTERVAL_MS
-            };
-            (
-                s.last_scan_at.is_none_or(|t| now - t >= SCAN_INTERVAL_MS),
-                s.last_limits_at.is_none_or(|t| now - t >= every),
-            )
+            s.last_scan_at.is_none_or(|t| now - t >= SCAN_INTERVAL_MS)
         };
         if scan_due {
             self.scan_now();
         }
-        if limits_due {
-            self.refresh_limits();
-        }
+        self.refresh_limits();
     }
 
     /// A Claude agent went from working to idle: its transcript and the limits just moved.
@@ -195,7 +170,7 @@ impl UsageService {
         self.refresh_limits();
     }
 
-    /// Scan and poll now; calls made meanwhile wait for that run. Blocking.
+    /// Scan and read now; calls made meanwhile wait for that run. Blocking.
     pub fn refresh(&self) -> UsageState {
         match self.refresh_lock.try_lock() {
             Some(_guard) => {
@@ -257,7 +232,6 @@ impl UsageService {
     }
 
     fn refresh_limits(&self) {
-        self.sched.lock().last_limits_at = Some(self.now());
         self.limits.refresh();
         self.emit_if_changed();
     }

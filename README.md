@@ -27,13 +27,26 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
   (`CLAUDE_CONFIG_DIR`) mapped per project, optional **git worktree per agent**.
 - **Notifications** when an agent needs you, finishes or fails (in-app and OS notifications).
 - **Usage and plan limits**: tokens and API-equivalent cost per day/week/month from the local logs, Claude plan windows (5 h / weekly)
-  from your own sign-in, optional alerts.
+  as Claude Code reports them, optional alerts (details below).
 - **Manager agent + MCP server**: a Claude agent that creates, lists, messages and stops the other agents through `studio_*` tools,
   and **headless runs** (a provider CLI run in the background, with a rendered log).
 - **Git panel** (changes with a unified or side-by-side diff, stage, commit, push, branches, read-only PR review through `gh`),
   **files browser and editor**, **free terminals** (shells per project), **Open in** (VS Code, Cursor, Zed, file manager, ...),
   **skills** toggles.
 - **Command palette**, rebindable keys (`gui-keybindings.json`), themes, settings screen, diagnostics export, update check, import from Hydra.
+
+## Claude plan limits
+
+Agent Studio does not read your Claude sign-in. Each interactive Claude agent it starts gets a `--settings` file with a
+[status line](https://code.claude.com/docs/en/statusline) that saves what Claude Code reports about your plan (`rate_limits`) to
+`<data directory>/claude-status/`. Your settings files are never edited.
+
+- Figures appear after an agent's first reply and are updated while agents work; a Claude session started outside Agent Studio
+  does not report them. Only the 5 h and the weekly window exist there (no per-model weekly windows).
+- Your own status line keeps working: ours saves the data and then runs yours. On **Windows** this needs Git Bash (found through
+  `CLAUDE_CODE_GIT_BASH_PATH`, the `git.exe` on `PATH` or the usual install folders); without it your status line is left alone and
+  the limits are shown as not available. A Windows machine without your own status line needs nothing extra.
+- With `disableAllHooks`, or in a folder Claude Code does not trust, no status line runs.
 
 ## Install
 

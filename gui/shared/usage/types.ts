@@ -119,18 +119,23 @@ export function totalTokens(t: TokenCounts): number {
   return t.input + t.output + t.cacheWrite5m + t.cacheWrite1h + t.cacheRead
 }
 
-/** Plan limits of one Claude profile. Only percentages, times and labels: never a credential. */
+/** Why a profile is `unavailable`. `unknown`: a newer daemon's reason. */
+export type LimitsReason = 'waiting' | 'no-plan-limits' | 'own-status-line' | 'hooks-disabled' | 'unknown'
+
+/** Plan limits of one Claude profile. Only percentages, times and labels. */
 export interface ClaudeProfileLimits {
   /** Profile label ('default', 'work', ...). */
   account: string
   configDir: string
   plan: string | null
-  status: 'ok' | 'not-signed-in' | 'expired' | 'unavailable' | 'rate-limited' | 'error' | 'keychain-denied'
-  /** Last good values when `status` is not 'ok' (may be empty). */
+  /** `unknown`: a status of another daemon version. */
+  status: 'ok' | 'not-signed-in' | 'unavailable' | 'unknown'
+  /** `null` unless `status` is 'unavailable'; an older daemon sends none. */
+  reason: LimitsReason | null
   windows: LimitWindow[]
-  /** When `windows` were fetched. */
+  /** When Claude Code last reported `windows`. */
   fetchedAt: number | null
-  /** Last attempt. */
+  /** Same as `fetchedAt` (0 when none). */
   checkedAt: number
 }
 

@@ -48,6 +48,7 @@ fn options(backend: &FakePtyBackend) -> DaemonOptions {
         overview: false,
         overview_config_dirs: Some(Vec::new()),
         usage: false,
+        claude_status_line: false,
         mcp: false,
         updates: false,
         update_http: None,

@@ -11,6 +11,7 @@ use as_core::agents::env::{EnvOverrides, process_env};
 use as_core::agents::shell::{Os, ShellConfig, fixed_path};
 use as_core::agents::{ProviderModelCatalog, SessionLocator};
 use as_core::headless::{HeadlessEvent, HeadlessOrchestrator, HeadlessRunStatus};
+use as_core::http::ReqwestHttp;
 use as_core::overview::history_store::{HistoryStore, HistoryStoreOptions};
 use as_core::overview::tracker::{OverviewTracker, PollResult, TrackerDeps};
 use as_core::overview::{EventKind, OverviewStatus};
@@ -23,11 +24,9 @@ use as_core::terminals_store::TerminalStore;
 use as_core::usage::alerts::{
     AlertConfig, Budgets, TodayUsage, UsageAlert, UsageAlerts, UsageAlertsOptions,
 };
-use as_core::usage::limits_client::{
-    ClaudeLimitsClient, ClaudeLimitsClientOptions, ClientProfile, ReqwestHttp,
-    SystemCredentialReader,
-};
 use as_core::usage::service::{UsageService, UsageServiceOptions};
+use as_core::usage::status_line::ClaudeStatusLine;
+use as_core::usage::status_line::reader::StatusLimitsReader;
 use as_core::usage::store::{UsageStore, UsageStoreOptions, default_usage_sources_from_env};
 use as_core::usage::{UsagePeriod, UsageProvider};
 use as_core::{
@@ -54,7 +53,7 @@ const OVERVIEW_STATUS_DEBOUNCE: Duration = Duration::from_millis(100);
 const HISTORY_FLUSH: Duration = Duration::from_secs(5);
 /// What `GetOverviewHistory` returns without `since_ms`.
 const HISTORY_DEFAULT_WINDOW_MS: i64 = 6 * 60 * 60 * 1000;
-/// How often the usage service looks at what is due (scan every 60 s, limits every 5 min / 60 s).
+/// How often the usage service looks at what is due (scan every 60 s, limits every tick).
 const USAGE_TICK: Duration = Duration::from_secs(5);
 
 /// Messages for the dispatcher task, which owns the ordering of output events.
@@ -196,7 +195,26 @@ impl Daemon {
         }
         let overview = Arc::new(Mutex::new(OverviewTracker::new(deps)));
 
-        let usage = Arc::new(build_usage_service(&paths, options.usage_options));
+        let claude_status = Arc::new(ClaudeStatusLine::new(
+            paths.claude_status_dir(),
+            options
+                .usage_options
+                .claude_home
+                .clone()
+                .unwrap_or_else(as_core::paths::home_dir),
+        ));
+        if let Err(err) = claude_status.install() {
+            tracing::warn!(%err, "cannot write the status line script");
+        }
+        if options.claude_status_line {
+            // Set before any agent can be spawned: clients connect only after `start`.
+            manager.set_claude_status_line(claude_status.clone());
+        }
+        let usage = Arc::new(build_usage_service(
+            &paths,
+            options.usage_options,
+            claude_status,
+        ));
         let updates = Arc::new(as_core::updates::UpdateService::new(
             as_core::updates::UpdateOptions::production(
                 options
@@ -913,8 +931,12 @@ fn usage_notification(alert: UsageAlert) -> as_proto::StudioNotification {
     }
 }
 
-/// The store (log scanner), the limits client and the service that schedules them.
-fn build_usage_service(paths: &Paths, options: crate::UsageOptions) -> UsageService {
+/// The store (log scanner), the plan limits reader and the service that schedules them.
+fn build_usage_service(
+    paths: &Paths,
+    options: crate::UsageOptions,
+    claude_status: Arc<ClaudeStatusLine>,
+) -> UsageService {
     let sources = options.sources;
     let store = UsageStore::new(UsageStoreOptions::new(
         paths.usage_cache_file(),
@@ -925,26 +947,16 @@ fn build_usage_service(paths: &Paths, options: crate::UsageOptions) -> UsageServ
         },
     ));
     let profiles = options.profiles;
-    let limits = ClaudeLimitsClient::new(ClaudeLimitsClientOptions {
-        profiles: Box::new(move || {
-            profiles.clone().unwrap_or_else(|| {
-                as_core::sessions::profiles::list_profiles_from_env()
-                    .into_iter()
-                    .map(|p| ClientProfile {
-                        config_dir: p.config_dir,
-                        label: p.label,
-                        is_default: p.is_default,
-                    })
-                    .collect()
-            })
+    let home = options.claude_home;
+    let limits = StatusLimitsReader::new(
+        claude_status,
+        Box::new(move || match (&profiles, &home) {
+            (Some(profiles), _) => profiles.clone(),
+            (None, Some(home)) => as_core::sessions::profiles::list_profiles(home, None),
+            (None, None) => as_core::sessions::profiles::list_profiles_from_env(),
         }),
-        http: options.http.unwrap_or_else(|| Arc::new(ReqwestHttp::new())),
-        credentials: options
-            .credentials
-            .unwrap_or_else(|| Arc::new(SystemCredentialReader)),
-        now: Box::new(|| chrono::Utc::now().timestamp_millis()),
-        version: Some(as_core::VERSION.to_string()),
-    });
+        Box::new(|| chrono::Utc::now().timestamp_millis()),
+    );
     UsageService::new(UsageServiceOptions {
         store: Arc::new(store),
         limits: Arc::new(limits),
