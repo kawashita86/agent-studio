@@ -6,6 +6,14 @@ Agent Studio is a desktop app (Rust + [Tauri 2](https://tauri.app), React front 
 side, each in its own pseudo-terminal and grouped by project. A background daemon (hosted by the same binary) owns the agents, so they
 keep working while the window is closed.
 
+![Overview: which agents need you, what happened in the last hour, and all sessions](docs/images/overview.png)
+
+| Chat | Grid |
+|------|------|
+| ![One agent in a full terminal](docs/images/chat.png) | ![Several agents side by side](docs/images/grid.png) |
+
+*Screenshots show the built-in demo data.*
+
 ## Modern Workspace
 
 Chat, Grid and Overview share the Modern Workspace layout, including persistent project navigation, compact toolbars, framed terminals and dashboard cards. All existing agent, editor, Git and terminal controls remain available.
@@ -27,13 +35,26 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
   (`CLAUDE_CONFIG_DIR`) mapped per project, optional **git worktree per agent**.
 - **Notifications** when an agent needs you, finishes or fails (in-app and OS notifications).
 - **Usage and plan limits**: tokens and API-equivalent cost per day/week/month from the local logs, Claude plan windows (5 h / weekly)
-  from your own sign-in, optional alerts.
+  as Claude Code reports them, optional alerts (details below).
 - **Manager agent + MCP server**: a Claude agent that creates, lists, messages and stops the other agents through `studio_*` tools,
   and **headless runs** (a provider CLI run in the background, with a rendered log).
 - **Git panel** (changes with a unified or side-by-side diff, stage, commit, push, branches, read-only PR review through `gh`),
   **files browser and editor**, **free terminals** (shells per project), **Open in** (VS Code, Cursor, Zed, file manager, ...),
   **skills** toggles.
 - **Command palette**, rebindable keys (`gui-keybindings.json`), themes, settings screen, diagnostics export, update check, import from Hydra.
+
+## Claude plan limits
+
+Agent Studio does not read your Claude sign-in. Each interactive Claude agent it starts gets a `--settings` file with a
+[status line](https://code.claude.com/docs/en/statusline) that saves what Claude Code reports about your plan (`rate_limits`) to
+`<data directory>/claude-status/`. Your settings files are never edited.
+
+- Figures appear after an agent's first reply and are updated while agents work; a Claude session started outside Agent Studio
+  does not report them. Only the 5 h and the weekly window exist there (no per-model weekly windows).
+- Your own status line keeps working: ours saves the data and then runs yours. On **Windows** this needs Git Bash (found through
+  `CLAUDE_CODE_GIT_BASH_PATH`, the `git.exe` on `PATH` or the usual install folders); without it your status line is left alone and
+  the limits are shown as not available. A Windows machine without your own status line needs nothing extra.
+- With `disableAllHooks`, or in a folder Claude Code does not trust, no status line runs.
 
 ## Install
 
@@ -99,7 +120,7 @@ replaced by the defaults.
 | `defaultProvider` | `"claude"` | provider preselected for new agents (`claude`, `codex`, `opencode`) |
 | `defaultModel` | `"sonnet"` | model preselected for new agents |
 | `globalYolo` | `false` | skip permission prompts for every new agent |
-| `maxAgents` | `8` | agents with a running process at once (hard limit 10) |
+| `maxAgents` | `8` | agents with a running process at once (hard limit 30) |
 | `theme` | `"midnight"` | `light`, `dark` or `midnight` |
 | `defaultViewMode` | `"chat"` | view at start: `chat`, `grid`, `overview` |
 | `overviewLayout` | `"inbox"` | Overview layout: `inbox`, `cockpit`, `board` |
@@ -187,4 +208,4 @@ See [docs/README.md](docs/README.md) for the index (architecture, porting map an
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). Parts come from other MIT projects: see [NOTICE.md](NOTICE.md).

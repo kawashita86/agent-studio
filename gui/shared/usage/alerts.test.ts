@@ -55,7 +55,7 @@ describe('dueAlerts', () => {
 
 describe('alertableWindows', () => {
   function profile(status: ClaudeProfileLimits['status'], windows: LimitWindow[]): ClaudeProfileLimits {
-    return { account: 'default', configDir: '/x', plan: null, status, windows, fetchedAt: NOW, checkedAt: NOW }
+    return { account: 'default', configDir: '/x', plan: null, status, reason: null, windows, fetchedAt: NOW, checkedAt: NOW }
   }
   function state(over: Partial<UsageState>): UsageState {
     return {
@@ -70,7 +70,7 @@ describe('alertableWindows', () => {
   const codexWin = w('weekly', 95, NOW + 1000, { provider: 'codex' })
 
   it('skips Claude accounts whose status is not ok', () => {
-    const s = state({ claude: [profile('expired', [w('session', 95)]), profile('ok', [w('weekly', 95)])] })
+    const s = state({ claude: [profile('unavailable', [w('session', 95)]), profile('ok', [w('weekly', 95)])] })
     expect(alertableWindows(s, NOW).map((x) => x.kind)).toEqual(['weekly'])
   })
 

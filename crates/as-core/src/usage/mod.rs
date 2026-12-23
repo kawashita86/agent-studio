@@ -1,18 +1,17 @@
 //! Usage and plan limits (Hydra `shared/usage/*` + `electron/usage/*`): log parsers, pricing,
-//! periods, summaries and reports, the incremental store, Claude's OAuth limits client, alerts and
-//! the service that schedules them.
+//! periods, summaries and reports, the incremental store, Claude's plan limits from the status line,
+//! alerts and the service that schedules them.
 
 pub mod alerts;
 pub mod claude_line;
 pub mod codex_line;
-pub mod credentials;
 pub mod files;
 pub mod limits;
-pub mod limits_client;
 pub mod periods;
 pub mod pricing;
 pub mod report;
 pub mod service;
+pub mod status_line;
 pub mod store;
 pub mod summary;
 pub mod types;

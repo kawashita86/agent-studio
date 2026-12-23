@@ -1,4 +1,4 @@
-//! Tauri glue (binary only, see the note in `lib.rs`): commands, daemon event forwarding and the window.
+//! Tauri glue (binary only, see the note in `lib.rs`): commands (daemon events are pulled with `next_events`) and the window.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -6,17 +6,15 @@ use std::sync::Arc;
 use anyhow::Result;
 use as_core::open_in::OpenOption;
 use as_core::paths::Paths;
+use as_gui::event_queue::EventQueue;
 use as_gui::link::{DaemonLink, DaemonStatus, Outbound, Sink, ensure_connector};
 use as_gui::quit::{self, CloseDecision, ExitGate};
 use as_gui::{AppInfo, build_app_info, gui_log, logging, native, resolve_paths};
 use tauri::{Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
-/// Event names the front end listens to (`gui/src/bridge/tauriTransport.ts`).
 /// The label of the one window (`tauri.conf.json`).
 const MAIN_WINDOW: &str = "main";
-const EVENT_DAEMON: &str = "daemon-event";
-const EVENT_STATUS: &str = "daemon-status";
 /// Emitted to the window when it is closed while agents run (payload: the number of running agents), see `as_gui::quit`.
 const EVENT_CONFIRM_QUIT: &str = "confirm-quit";
 /// How long a close request waits for the daemon's status before it just closes.
@@ -36,14 +34,24 @@ fn app_info(paths: tauri::State<'_, Paths>) -> AppInfo {
 async fn daemon_request(
     link: tauri::State<'_, Arc<DaemonLink>>,
     request: serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, as_proto::RequestError> {
     link.request(request).await
 }
 
-/// The current connection state (the front end asks once at start, then follows `daemon-status`).
+/// The current connection state (the front end asks once at start, then follows `next_events`).
 #[tauri::command]
 fn daemon_status(link: tauri::State<'_, Arc<DaemonLink>>) -> DaemonStatus {
     link.status()
+}
+
+/// The next daemon events and status changes for one page load (`session`), in order; waits until there is something.
+/// The page pulls because `emit` leaks in WebKitGTK, see `as_gui::event_queue`.
+#[tauri::command]
+async fn next_events(
+    queue: tauri::State<'_, Arc<EventQueue>>,
+    session: String,
+) -> Result<Vec<Outbound>, String> {
+    Ok(queue.next(&session).await)
 }
 
 /// `window.hydra.logEvent`: a structured renderer event into the GUI log file (fire and forget, never fails).
@@ -99,7 +107,7 @@ async fn run_quit_flow(app: tauri::AppHandle) {
     let link = app.state::<Arc<DaemonLink>>().inner().clone();
     let answer =
         match tokio::time::timeout(STATUS_TIMEOUT, link.request(quit::status_request())).await {
-            Ok(answer) => answer,
+            Ok(answer) => answer.map_err(|err| err.message),
             Err(_) => Err("the daemon did not answer in time".to_string()),
         };
     match quit::decide_close(&answer) {
@@ -150,6 +158,7 @@ pub fn run_gui(home: Option<PathBuf>) -> Result<()> {
     let _guard = logging::init(&paths, logging::GUI_LOG_PREFIX, false);
     tracing::info!("starting desktop app");
     let link = DaemonLink::new();
+    let events = Arc::new(EventQueue::new());
     let app = tauri::Builder::default()
         // Size, position and maximized state survive restarts (clamped to a visible monitor by the plugin). Visibility is left out:
         // the window is created hidden (no white flash) and shown by `show_when_ready` once the page has loaded.
@@ -164,11 +173,13 @@ pub fn run_gui(home: Option<PathBuf>) -> Result<()> {
         .plugin(tauri_plugin_opener::init())
         .manage(paths.clone())
         .manage(link.clone())
+        .manage(events.clone())
         .manage(Arc::new(ExitGate::new()))
         .invoke_handler(tauri::generate_handler![
             app_info,
             daemon_request,
             daemon_status,
+            next_events,
             log_event,
             open_in,
             list_open_targets,
@@ -198,16 +209,7 @@ pub fn run_gui(home: Option<PathBuf>) -> Result<()> {
                 tokio::time::sleep(SHOW_FALLBACK).await;
                 show_main_window(&late);
             });
-            let handle = app.handle().clone();
-            let sink: Sink = Arc::new(move |out| {
-                let result = match out {
-                    Outbound::Event(event) => handle.emit(EVENT_DAEMON, event),
-                    Outbound::Status(status) => handle.emit(EVENT_STATUS, status),
-                };
-                if let Err(err) = result {
-                    tracing::debug!(%err, "cannot emit to the webview");
-                }
-            });
+            let sink: Sink = Arc::new(move |out| events.push(out));
             // Never blocks window creation: the daemon is started and connected in the background.
             tauri::async_runtime::spawn(link.run(ensure_connector(paths), sink));
             Ok(())

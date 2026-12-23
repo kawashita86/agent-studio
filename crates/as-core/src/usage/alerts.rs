@@ -575,6 +575,7 @@ mod tests {
             config_dir: "/x".into(),
             plan: None,
             status,
+            reason: None,
             windows,
             fetched_at: Some(NOW),
             checked_at: NOW,
@@ -595,7 +596,7 @@ mod tests {
         let st = state(
             vec![
                 profile(
-                    ProfileStatus::Expired,
+                    ProfileStatus::Unavailable,
                     vec![w(LimitWindowKind::Session, 95.0, soon())],
                 ),
                 profile(

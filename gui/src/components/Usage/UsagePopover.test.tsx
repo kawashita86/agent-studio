@@ -38,7 +38,7 @@ describe('UsagePopover', () => {
     vi.useRealTimers()
   })
 
-  it('renders accounts, labels and the expired state', async () => {
+  it('renders accounts, labels and the waiting state', async () => {
     open()
     const d = await dialog()
     expect(within(d).getByText('Pro · default')).toBeTruthy()
@@ -47,32 +47,46 @@ describe('UsagePopover', () => {
     expect(within(d).getAllByText('live')).toHaveLength(2)
     expect(within(d).getByText('29% used')).toBeTruthy()
     expect(within(d).getByText('resets in 1h 48m')).toBeTruthy()
-    expect(within(d).getByText('Sign-in expired')).toBeTruthy()
-    expect(within(d).getByText('Start a Claude agent in this profile to refresh the sign-in.')).toBeTruthy()
+    expect(within(d).getByText('Shown after a Claude agent’s first reply.')).toBeTruthy()
   })
 
-  it('shows last values dimmed under an expired sign-in', async () => {
-    const expired = profile('default', { status: 'expired', fetchedAt: NOW - 2 * 3_600_000 })
-    open(usageState({ claude: [expired] }))
+  it('says how old figures are instead of live', async () => {
+    open(usageState({ claude: [profile('default', { fetchedAt: NOW - 2 * 3_600_000 })] }))
     const d = await dialog()
-    expect(within(d).getByText('Showing the last values from 2 h ago.')).toBeTruthy()
-    expect(within(d).getByText('29% used').closest('[data-dimmed]')?.getAttribute('data-dimmed')).toBe('true')
+    expect(within(d).queryByText('live')).toBeNull()
+    expect(within(d).getByText('2 h ago')).toBeTruthy()
   })
 
   it('explains the other problem states', async () => {
+    const none = { status: 'unavailable' as const, windows: [], fetchedAt: null }
     open(
       usageState({
         claude: [
-          profile('a', { status: 'keychain-denied', windows: [], fetchedAt: null }),
-          profile('b', { status: 'rate-limited', windows: [], fetchedAt: null }),
-          profile('c', { status: 'unavailable', windows: [], fetchedAt: null })
+          profile('a', { ...none, reason: 'own-status-line' }),
+          profile('b', { ...none, reason: 'hooks-disabled' }),
+          profile('c', { ...none, reason: 'no-plan-limits' })
         ]
       })
     )
     const d = await dialog()
-    expect(within(d).getByText('Agent Studio could not read this sign-in from the Keychain.')).toBeTruthy()
-    expect(within(d).getByText('Limits unavailable — will retry shortly.')).toBeTruthy()
+    expect(within(d).getByText('Not available with your own status line.')).toBeTruthy()
+    expect(within(d).getByText('Not available while hooks are disabled.')).toBeTruthy()
     expect(within(d).getByText(/No plan limits for this sign-in/)).toBeTruthy()
+  })
+
+  it('copes with statuses and reasons of another daemon version', async () => {
+    // As an older daemon (no `reason`) or a newer one would send them.
+    const other = (over: object) => ({ ...profile('x', { windows: [], fetchedAt: null }), ...over }) as never
+    open(
+      usageState({
+        claude: [
+          other({ account: 'a', status: 'expired', reason: undefined }),
+          other({ account: 'b', status: 'unavailable', reason: 'unknown' })
+        ]
+      })
+    )
+    const d = await dialog()
+    expect(within(d).getAllByText('Limits unavailable.')).toHaveLength(2)
   })
 
   it('hides not-signed-in accounts while another is signed in', async () => {

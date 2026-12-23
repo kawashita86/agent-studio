@@ -1,12 +1,14 @@
 import { memo } from 'react'
 import { TerminalPane } from '../Terminal/TerminalPane'
+import { useHasOutput } from '../../hooks/useHasOutput'
+import type { TerminalOutput } from '../../lib/terminalOutput'
 import type { AgentState } from '@shared/types'
 import styles from './TerminalTile.module.css'
 
 interface TerminalTileProps {
   agent: AgentState
   projectName?: string
-  rawOutput: string
+  output: TerminalOutput
   isExpanded: boolean
   onToggleExpand: () => void
   onOpenInChat: () => void
@@ -80,7 +82,7 @@ function TrashIcon() {
 function TerminalTileInner({
   agent,
   projectName,
-  rawOutput,
+  output,
   isExpanded,
   onToggleExpand,
   onOpenInChat,
@@ -92,6 +94,7 @@ function TerminalTileInner({
   hidden,
   dragListeners
 }: TerminalTileProps) {
+  const hasOutput = useHasOutput(output)
   if (hidden) return null
 
   const modelLabel = agent.provider === 'codex' ? `Codex / ${agent.model}` : agent.model
@@ -172,7 +175,7 @@ function TerminalTileInner({
       {/* Terminal */}
       <div className={styles.terminalWrapper}>
         {agent.status !== 'running' && (
-          <div className={`${styles.statusNotice} ${rawOutput.length === 0 && agent.status !== 'starting' ? styles.statusEmpty : ''}`}>
+          <div className={`${styles.statusNotice} ${!hasOutput && agent.status !== 'starting' ? styles.statusEmpty : ''}`}>
             <span>
               {agent.status === 'starting' && 'Starting...'}
               {agent.status === 'idle' && 'Idle'}
@@ -186,7 +189,7 @@ function TerminalTileInner({
           </div>
         )}
         <TerminalPane
-          rawOutput={rawOutput}
+          output={output}
           onData={onTerminalData}
           onResize={onTerminalResize}
           fontSize={11}
@@ -202,7 +205,7 @@ export const TerminalTile = memo(TerminalTileInner, (prev, next) => {
   return (
     prev.agent === next.agent &&
     prev.projectName === next.projectName &&
-    prev.rawOutput === next.rawOutput &&
+    prev.output === next.output &&
     prev.isExpanded === next.isExpanded &&
     prev.hidden === next.hidden &&
     prev.dragListeners === next.dragListeners

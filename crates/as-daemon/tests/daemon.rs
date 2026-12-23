@@ -45,6 +45,7 @@ fn options(backend: &FakePtyBackend) -> DaemonOptions {
         overview_config_dirs: Some(Vec::new()),
         // Never the developer's real logs, credentials or the network.
         usage: true,
+        claude_status_line: false,
         mcp: true,
         updates: false,
         update_http: None,
@@ -288,6 +289,27 @@ async fn agent_flow_output_status_and_clean_shutdown() {
 }
 
 #[tokio::test]
+async fn a_creation_refused_by_the_limit_carries_its_code() {
+    let h = start().await;
+    let client = DaemonClient::connect(&h.paths).await.unwrap();
+    client
+        .update_config(serde_json::json!({"maxAgents": 1}))
+        .await
+        .unwrap();
+    client.create_agent(payload()).await.unwrap();
+    let err = client.create_agent(payload()).await.unwrap_err();
+    let refused = err.downcast_ref::<as_proto::RequestError>().unwrap();
+    assert_eq!(
+        refused.code.as_deref(),
+        Some(as_proto::ERROR_CODE_MAX_AGENTS)
+    );
+    assert_eq!(refused.message, "Maximum concurrent agents (1) reached");
+    assert_eq!(h.backend.spawn_count(), 1);
+    h.stop.cancel();
+    h.task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn answer_permission_writes_the_key_only_for_the_dialog_on_screen() {
     let h = start().await;
     let client = DaemonClient::connect(&h.paths).await.unwrap();
@@ -378,7 +400,7 @@ where
 {
     loop {
         let frame = stream.next().await.unwrap().unwrap();
-        if let ServerMsg::Response { id, result } = codec::decode(&frame).unwrap() {
+        if let ServerMsg::Response { id, result, .. } = codec::decode(&frame).unwrap() {
             return (id, result);
         }
     }
@@ -429,7 +451,8 @@ async fn malformed_frames_get_an_error_and_do_not_kill_the_daemon() {
         reply,
         ServerMsg::Response {
             id: 10,
-            result: Ok(as_proto::Response::Pong)
+            result: Ok(as_proto::Response::Pong),
+            ..
         }
     ));
     h.stop.cancel();
@@ -992,16 +1015,15 @@ struct ReleaseHttp {
     calls: std::sync::atomic::AtomicUsize,
 }
 
-impl as_core::usage::limits_client::HttpClient for ReleaseHttp {
+impl as_core::http::HttpClient for ReleaseHttp {
     fn get(
         &self,
-        request: &as_core::usage::limits_client::HttpRequest,
-    ) -> Result<as_core::usage::limits_client::HttpResponse, as_core::usage::limits_client::HttpError>
-    {
+        request: &as_core::http::HttpRequest,
+    ) -> Result<as_core::http::HttpResponse, as_core::http::HttpError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // A public endpoint: no credential is ever sent.
-        assert_eq!(request.bearer.expose(), "");
-        Ok(as_core::usage::limits_client::HttpResponse {
+        assert!(!request.headers.iter().any(|(k, _)| k == "Authorization"));
+        Ok(as_core::http::HttpResponse {
             status: 200,
             retry_after: None,
             body: serde_json::json!({

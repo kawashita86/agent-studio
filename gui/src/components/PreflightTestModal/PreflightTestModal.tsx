@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { TerminalPane } from '../Terminal/TerminalPane'
+import { TerminalOutput } from '../../lib/terminalOutput'
 import styles from './PreflightTestModal.module.css'
 
 interface PreflightTestModalProps {
@@ -8,7 +9,7 @@ interface PreflightTestModalProps {
 }
 
 export function PreflightTestModal({ onClose, onRetryPreflight }: PreflightTestModalProps) {
-  const [rawOutput, setRawOutput] = useState('')
+  const [output] = useState(() => new TerminalOutput())
   const [exited, setExited] = useState(false)
   const spawnedRef = useRef(false)
   const handleClose = useCallback(() => {
@@ -23,7 +24,7 @@ export function PreflightTestModal({ onClose, onRetryPreflight }: PreflightTestM
     // Register listeners BEFORE spawning to avoid missing the shell prompt
     const unsubs = [
       window.hydra.onTestTerminalOutput((data) => {
-        setRawOutput((prev) => prev + data)
+        output.append(data)
       }),
       window.hydra.onTestTerminalExit(() => {
         setExited(true)
@@ -79,7 +80,7 @@ export function PreflightTestModal({ onClose, onRetryPreflight }: PreflightTestM
         </div>
         <div className={styles.terminalContainer}>
           <TerminalPane
-            rawOutput={rawOutput}
+            output={output}
             onData={handleData}
             onResize={handleResize}
             fontSize={12}

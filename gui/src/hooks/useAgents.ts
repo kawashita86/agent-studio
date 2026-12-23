@@ -8,24 +8,16 @@ import type {
 } from '@shared/types'
 import { basename } from '@/lib/pathUtils'
 import { createTraceId, logEvent } from '@/lib/observability'
+import { joinOutput, TerminalOutput } from '@/lib/terminalOutput'
 
 interface AgentData {
   state: AgentState
-  rawOutput: string
+  /** Stable for the agent's lifetime; output is appended to it without touching React state. */
+  output: TerminalOutput
 }
 
 function bufferToText(chunks: string[]): string {
   return chunks.length > 0 ? chunks.join('') : ''
-}
-
-function mergeBufferedOutput(existing: string, snapshot: string): string {
-  if (!existing) return snapshot
-  if (!snapshot) return existing
-  if (snapshot.length >= existing.length && snapshot.endsWith(existing)) return snapshot
-  if (existing.length >= snapshot.length && existing.endsWith(snapshot)) return existing
-  if (snapshot.startsWith(existing)) return snapshot
-  if (existing.startsWith(snapshot)) return existing
-  return existing
 }
 
 const OUTPUT_FLUSH_INTERVAL_MS = 16
@@ -37,6 +29,38 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
   const agentsRef = useRef<Map<string, AgentData>>(new Map())
   const pendingOutputRef = useRef<Map<string, string>>(new Map())
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // One store per agent, also for an agent we only know from its output yet (bounded like any other).
+  const outputsRef = useRef<Map<string, TerminalOutput>>(new Map())
+
+  const outputFor = useCallback((agentId: string): TerminalOutput => {
+    let output = outputsRef.current.get(agentId)
+    if (!output) {
+      output = new TerminalOutput()
+      outputsRef.current.set(agentId, output)
+    }
+    return output
+  }, [])
+
+  // Append what is queued for one agent, so that it is not applied again after a snapshot that already contains it.
+  const drainPending = useCallback((agentId: string) => {
+    const chunk = pendingOutputRef.current.get(agentId)
+    if (!chunk) return
+    pendingOutputRef.current.delete(agentId)
+    outputFor(agentId).append(chunk)
+  }, [outputFor])
+
+  // Merge the daemon's buffer with the live text; unrelated texts keep the live one.
+  const mergeSnapshot = useCallback((agentId: string, snapshot: string) => {
+    drainPending(agentId)
+    const output = outputFor(agentId)
+    const joined = joinOutput(output.text(), snapshot)
+    if (joined !== null) output.extendOrReplace(joined)
+  }, [drainPending, outputFor])
+
+  const dropOutput = useCallback((agentId: string) => {
+    pendingOutputRef.current.delete(agentId)
+    outputsRef.current.delete(agentId)
+  }, [])
 
   useEffect(() => {
     selectedAgentIdRef.current = selectedAgentId
@@ -59,42 +83,27 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
   useEffect(() => {
     const flushPendingOutput = () => {
       flushTimerRef.current = null
-      const pending = pendingOutputRef.current
-      if (pending.size === 0) return
+      const now = Date.now()
+      const stale: string[] = []
+      const isStale = (data: AgentData) => now - Date.parse(data.state.lastActivityAt) > 60_000
 
+      for (const agentId of [...pendingOutputRef.current.keys()]) {
+        drainPending(agentId)
+        const data = agentsRef.current.get(agentId)
+        if (data && isStale(data)) stale.push(agentId)
+      }
+
+      // The only state output changes: the activity time used to sort the sidebar.
+      if (stale.length === 0) return
       setAgents((prev) => {
         let changed = false
         const next = new Map(prev)
-        const remaining = new Map<string, string>()
-        const now = Date.now()
-
-        for (const [agentId, chunk] of pending.entries()) {
+        for (const agentId of stale) {
           const data = next.get(agentId)
-          if (!chunk) continue
-          if (!data) {
-            remaining.set(agentId, chunk)
-            continue
-          }
-          const prevActivity = Date.parse(data.state.lastActivityAt)
-          const stale = now - prevActivity > 60_000
-          next.set(agentId, {
-            ...data,
-            state: stale
-              ? {
-                  ...data.state,
-                  lastActivityAt: new Date(now).toISOString()
-                }
-              : data.state,
-            rawOutput: data.rawOutput + chunk
-          })
+          if (!data || !isStale(data)) continue
+          next.set(agentId, { ...data, state: { ...data.state, lastActivityAt: new Date(now).toISOString() } })
           changed = true
         }
-
-        pendingOutputRef.current = remaining
-        if (remaining.size > 0) {
-          scheduleFlush()
-        }
-
         return changed ? next : prev
       })
     }
@@ -119,7 +128,7 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
       pendingOutputRef.current.clear()
       unsub()
     }
-  }, [])
+  }, [drainPending])
 
   // A new process replaced an agent's old one (restart by the CLI/TUI/MCP, YOLO or model switch, global YOLO): the daemon cleared its
   // buffer, so drop our copy of the screen too. The event comes before any output of the new process; what is still queued for
@@ -129,13 +138,7 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
     if (!onRestarted) return
     return onRestarted(({ agentId }) => {
       pendingOutputRef.current.delete(agentId)
-      setAgents((prev) => {
-        const data = prev.get(agentId)
-        if (!data || data.rawOutput === '') return prev
-        const next = new Map(prev)
-        next.set(agentId, { ...data, rawOutput: '' })
-        return next
-      })
+      outputsRef.current.get(agentId)?.clear()
     })
   }, [])
 
@@ -167,31 +170,16 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
 
       // Fetch output buffers in parallel for all agents (reconnection support)
       const bufferPromises = agentList.map(async (state) => {
-        const rawOutput = await readAgentBufferText(state.id)
-        return { state, rawOutput }
+        // Merged as soon as it arrives: what is streamed afterwards is then appended behind it.
+        mergeSnapshot(state.id, await readAgentBufferText(state.id))
+        return state
       })
 
-      const results = await Promise.all(bufferPromises)
-      for (const { state, rawOutput } of results) {
-        map.set(state.id, { state, rawOutput })
+      for (const state of await Promise.all(bufferPromises)) {
+        map.set(state.id, { state, output: outputFor(state.id) })
       }
 
-      setAgents((prev) => {
-        const next = new Map(prev)
-        for (const [agentId, data] of map.entries()) {
-          const existing = next.get(agentId)
-          const pendingChunk = pendingOutputRef.current.get(agentId) || ''
-          if (pendingChunk) pendingOutputRef.current.delete(agentId)
-          next.set(agentId, {
-            state: data.state,
-            rawOutput: mergeBufferedOutput(
-              existing ? mergeBufferedOutput(existing.rawOutput, pendingChunk) : pendingChunk,
-              data.rawOutput
-            )
-          })
-        }
-        return next
-      })
+      setAgents((prev) => new Map([...prev, ...map]))
       const preferredId = selectedAgentIdRef.current
       if (preferredId && map.has(preferredId)) {
         setSelectedAgentId(preferredId)
@@ -206,7 +194,7 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
         message: error instanceof Error ? error.message : String(error)
       })
     })
-  }, [initialSelectedAgentId, readAgentBufferText])
+  }, [initialSelectedAgentId, readAgentBufferText, mergeSnapshot, outputFor])
 
   // The agent list changed elsewhere (CLI/TUI/MCP created or removed an agent) or the daemon connection was re-established:
   // reload the list, keep what we already have, fetch the buffer of agents we did not know.
@@ -221,20 +209,13 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
           if (cancelled) return
           const ids = new Set(list.map((a) => a.id))
           const fresh = list.filter((a) => !agentsRef.current.has(a.id))
-          const buffers = await Promise.all(fresh.map(async (a) => [a.id, await readAgentBufferText(a.id)] as const))
+          await Promise.all(fresh.map(async (a) => mergeSnapshot(a.id, await readAgentBufferText(a.id))))
           if (cancelled) return
-          const bufferOf = new Map(buffers)
-          setAgents((prev) => {
-            const next = new Map<string, AgentData>()
-            for (const state of list) {
-              const existing = prev.get(state.id)
-              next.set(state.id, {
-                state,
-                rawOutput: existing ? existing.rawOutput : (bufferOf.get(state.id) ?? '')
-              })
-            }
-            return next
-          })
+          for (const id of agentsRef.current.keys()) {
+            if (!ids.has(id)) dropOutput(id)
+          }
+          const listed = new Map<string, AgentData>(list.map((state) => [state.id, { state, output: outputFor(state.id) }]))
+          setAgents(listed)
           setSelectedAgentId((current) => (current && !ids.has(current) ? null : current))
         })
         .catch(() => {
@@ -245,7 +226,7 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
       cancelled = true
       unsub()
     }
-  }, [readAgentBufferText])
+  }, [readAgentBufferText, mergeSnapshot, outputFor, dropOutput])
 
   const createAgent = useCallback(async (payload: CreateAgentPayload) => {
     const traceId = createTraceId('agent-create')
@@ -257,31 +238,19 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
       meta: { model: payload.model, yolo: payload.yolo }
     })
     const state = await window.hydra.createAgent(payload)
+    drainPending(state.id)
+    const output = outputFor(state.id)
     setAgents((prev) => {
       const next = new Map(prev)
-      const existing = next.get(state.id)
-      const pendingChunk = pendingOutputRef.current.get(state.id) || ''
-      if (pendingChunk) pendingOutputRef.current.delete(state.id)
-      next.set(state.id, {
-        state,
-        rawOutput: existing ? mergeBufferedOutput(existing.rawOutput, pendingChunk) : pendingChunk
-      })
+      next.set(state.id, { state, output })
       return next
     })
     setSelectedAgentId(state.id)
-    const rawOutput = await readAgentBufferText(state.id)
-    setAgents((prev) => {
-      const next = new Map(prev)
-      const existing = next.get(state.id)
-      if (!existing) return prev
-      next.set(state.id, {
-        ...existing,
-        rawOutput: mergeBufferedOutput(existing.rawOutput, rawOutput)
-      })
-      return next
-    })
+    const buffer = await readAgentBufferText(state.id)
+    // Not when the agent was removed meanwhile.
+    if (outputsRef.current.get(state.id) === output) mergeSnapshot(state.id, buffer)
     return state
-  }, [readAgentBufferText])
+  }, [readAgentBufferText, drainPending, mergeSnapshot, outputFor])
 
   const killAgent = useCallback(async (agentId: string) => {
     logEvent({
@@ -296,6 +265,7 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
   const removeAgent = useCallback(
     async (agentId: string) => {
       await window.hydra.removeAgent(agentId)
+      dropOutput(agentId)
       setAgents((prev) => {
         const next = new Map(prev)
         next.delete(agentId)
@@ -305,7 +275,7 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
         setSelectedAgentId((prevSelected) => (prevSelected === agentId ? null : prevSelected))
       }
     },
-    [selectedAgentId]
+    [selectedAgentId, dropOutput]
   )
 
   const restartAgent = useCallback(async (agentId: string) => {
@@ -317,14 +287,15 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
     })
 
     // Clear terminal before restarting to avoid carrying stale output into the new session.
+    pendingOutputRef.current.delete(agentId)
+    outputsRef.current.get(agentId)?.clear()
     setAgents((prev) => {
       const next = new Map(prev)
       const data = next.get(agentId)
       if (!data) return prev
       next.set(agentId, {
         ...data,
-        state: { ...data.state, status: 'starting' },
-        rawOutput: ''
+        state: { ...data.state, status: 'starting' }
       })
       return next
     })
@@ -345,18 +316,16 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
 
       // Backfill any startup output that may have arrived before restart resolved.
       const bufferSnapshot = await readAgentBufferText(agentId)
-      if (bufferSnapshot) {
-        setAgents((prev) => {
-          const next = new Map(prev)
-          const data = next.get(agentId)
-          if (!data) return prev
-          if (data.rawOutput.length >= bufferSnapshot.length) return prev
-          next.set(agentId, { ...data, rawOutput: bufferSnapshot })
-          return next
-        })
+      drainPending(agentId)
+      const output = outputsRef.current.get(agentId)
+      if (bufferSnapshot && output) {
+        const live = output.text()
+        const joined = joinOutput(live, bufferSnapshot)
+        if (joined !== null) output.extendOrReplace(joined)
+        else if (live.length < bufferSnapshot.length) output.replace(bufferSnapshot)
       }
     }
-  }, [readAgentBufferText])
+  }, [readAgentBufferText, drainPending])
 
   const toggleYolo = useCallback(async (agentId: string, yolo: boolean) => {
     const updated = await window.hydra.toggleYolo(agentId, yolo)

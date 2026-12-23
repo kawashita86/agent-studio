@@ -2,7 +2,15 @@
 
 import { act, render } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ILink, ILinkHandler, ILinkProvider } from '@xterm/xterm'
 import { TerminalPane } from './TerminalPane'
+import { TerminalOutput } from '../../lib/terminalOutput'
+
+function outputOf(text = '', cap?: number): TerminalOutput {
+  const output = new TerminalOutput(cap)
+  output.append(text)
+  return output
+}
 
 const { terminalState } = vi.hoisted(() => ({
   terminalState: {
@@ -17,7 +25,8 @@ const { terminalState } = vi.hoisted(() => ({
       focus: ReturnType<typeof vi.fn>
       onDataHandler: ((data: string) => void) | null
       onData: (handler: (data: string) => void) => void
-    }>
+    }>,
+    plainLinkHandler: null as ((event: MouseEvent, uri: string) => void) | null
   }
 }))
 
@@ -66,12 +75,88 @@ vi.mock('@xterm/addon-image', () => ({
 }))
 
 vi.mock('@xterm/addon-web-links', () => ({
-  WebLinksAddon: class MockWebLinksAddon {}
+  WebLinksAddon: class MockWebLinksAddon {
+    constructor(handler: (event: MouseEvent, uri: string) => void) {
+      terminalState.plainLinkHandler = handler
+    }
+  }
 }))
 
+const RANGE = { start: { x: 1, y: 1 }, end: { x: 4, y: 1 } }
+
+function renderWithLinks() {
+  const openExternal = vi.fn().mockResolvedValue(true)
+  window.hydra = { ...window.hydra, openExternal }
+  const view = render(<TerminalPane output={outputOf()} />)
+  const term = terminalState.instances[0]
+  const handler = term.options.linkHandler as ILinkHandler
+  const host = term.open.mock.calls[0][0] as HTMLElement
+  const event = new MouseEvent('mouseup', { cancelable: true })
+  return { view, handler, host, event, openExternal }
+}
+
 describe('TerminalPane', () => {
+  it.each(['https://example.com/x', 'http://example.com', 'mailto:a@example.com'])('opens an OSC 8 link to %s once', (uri) => {
+    const { handler, event, openExternal } = renderWithLinks()
+    handler.activate(event, uri, RANGE)
+    expect(openExternal).toHaveBeenCalledTimes(1)
+    expect(openExternal).toHaveBeenCalledWith(uri)
+    expect(event.defaultPrevented).toBe(true)
+    // xterm only lets mailto: through with this set.
+    expect(handler.allowNonHttpProtocols).toBe(true)
+  })
+
+  it.each(['file:///etc/passwd', 'javascript:alert(1)', 'vscode://file/x', 'not a url'])('never opens %s, from either link kind', (uri) => {
+    const { handler, event, openExternal } = renderWithLinks()
+    handler.activate(event, uri, RANGE)
+    terminalState.plainLinkHandler?.(event, uri)
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('opens a plain URL through the same path', () => {
+    const { event, openExternal } = renderWithLinks()
+    terminalState.plainLinkHandler?.(event, 'https://example.com')
+    expect(openExternal).toHaveBeenCalledWith('https://example.com')
+  })
+
+  it('shows the real target while hovering an OSC 8 link, and removes it on leave and dispose', () => {
+    const { view, handler, host, event } = renderWithLinks()
+    handler.hover?.(event, 'https://ex\u0430mple.com/a b', RANGE)
+    expect(host.title).toBe('https://xn--exmple-4nf.com/a%20b')
+    handler.leave?.(event, 'https://ex\u0430mple.com/a b', RANGE)
+    expect(host.hasAttribute('title')).toBe(false)
+
+    handler.hover?.(event, 'file:///etc/passwd', RANGE)
+    expect(host.title).toBe('file:///etc/passwd')
+    view.unmount()
+    expect(host.hasAttribute('title')).toBe(false)
+  })
+
+  it('handles the OSC 8 links of the real xterm link provider', async () => {
+    const { handler, host, event, openExternal } = renderWithLinks()
+    const { Terminal } = await vi.importActual<typeof import('@xterm/xterm')>('@xterm/xterm')
+    // Not opened: jsdom cannot render xterm, but the buffer and the built-in OSC 8 provider work without it.
+    const real = new Terminal({ linkHandler: handler, allowProposedApi: true })
+    const osc8 = (uri: string, text: string) => `\x1b]8;;${uri}\x07${text}\x1b]8;;\x07`
+    await new Promise<void>((resolve) =>
+      real.write(`${osc8('https://example.com/pr/1', 'PR')} ${osc8('mailto:a@example.com', 'mail')} ${osc8('file:///tmp/x', 'file')}`, resolve)
+    )
+    const core = (real as unknown as { _core: { _linkProviderService: { linkProviders: ILinkProvider[] } } })._core
+    const links = await new Promise<ILink[]>((resolve) => core._linkProviderService.linkProviders[0].provideLinks(1, (found) => resolve(found ?? [])))
+    expect(links.map((link) => link.text)).toEqual(['https://example.com/pr/1', 'mailto:a@example.com', 'file:///tmp/x'])
+
+    links[0].hover?.(event, links[0].text)
+    expect(host.title).toBe('https://example.com/pr/1')
+    links[0].leave?.(event, links[0].text)
+    expect(host.hasAttribute('title')).toBe(false)
+
+    for (const link of links) link.activate(event, link.text)
+    expect(openExternal.mock.calls).toEqual([['https://example.com/pr/1'], ['mailto:a@example.com']])
+    real.dispose()
+  })
+
   it('updates theme colors in place without recreating xterm', async () => {
-    const view = render(<TerminalPane rawOutput="" autoFocus={false} />)
+    const view = render(<TerminalPane output={outputOf()} autoFocus={false} />)
     const term = terminalState.instances[0]
     await act(async () => {
       document.documentElement.style.setProperty('--color-terminal-bg', '#10161d')
@@ -105,65 +190,118 @@ describe('TerminalPane', () => {
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 })
   })
 
-  it('writes output incrementally and resets when output shrinks', () => {
-    const { rerender } = render(<TerminalPane rawOutput="hello" />)
+  it('writes only the new text, and resets when the output is cleared or replaced', () => {
+    const output = outputOf('hello')
+    render(<TerminalPane output={output} />)
     const term = terminalState.instances[0]
 
     expect(term.write).toHaveBeenCalledWith('hello', expect.any(Function))
     term.writeCallbacks.shift()?.()
 
-    rerender(<TerminalPane rawOutput="hello world" />)
+    act(() => output.append(' world'))
     expect(term.write).toHaveBeenLastCalledWith(' world', expect.any(Function))
     term.writeCallbacks.shift()?.()
+    expect(term.reset).not.toHaveBeenCalled()
 
-    rerender(<TerminalPane rawOutput="x" />)
+    act(() => output.replace('x'))
     expect(term.reset).toHaveBeenCalledTimes(1)
     expect(term.write).toHaveBeenLastCalledWith('x', expect.any(Function))
+    term.writeCallbacks.shift()?.()
+
+    act(() => output.clear())
+    expect(term.reset).toHaveBeenCalledTimes(2)
+    expect(term.write).toHaveBeenCalledTimes(3)
   })
 
-  it('replays the output into the new xterm when a setting recreates it (it used to stay blank until the next chunk)', () => {
-    const { rerender } = render(<TerminalPane rawOutput="hello world" fontSize={12} />)
+  it('does not reset when old text is trimmed while the terminal is up to date', () => {
+    const output = outputOf('aaaaaaaa', 16)
+    render(<TerminalPane output={output} />)
+    const term = terminalState.instances[0]
+    term.writeCallbacks.shift()?.()
+
+    for (const chunk of ['bbbbbbbb', 'cccccccc', 'dddddddd']) {
+      act(() => output.append(chunk))
+      expect(term.write).toHaveBeenLastCalledWith(chunk, expect.any(Function))
+      term.writeCallbacks.shift()?.()
+    }
+    expect(output.start).toBeGreaterThan(0)
+    expect(term.reset).not.toHaveBeenCalled()
+  })
+
+  it('resets and replays what is held when it fell behind the trim', () => {
+    const output = outputOf('aaaaaaaa', 16)
+    render(<TerminalPane output={output} />)
+    const term = terminalState.instances[0]
+
+    // The first write is still in flight while far more than the cap arrives.
+    act(() => output.append('b'.repeat(8) + 'c'.repeat(8) + 'd'.repeat(8)))
+    act(() => term.writeCallbacks.shift()?.())
+    expect(term.reset).toHaveBeenCalledTimes(1)
+    expect(term.write).toHaveBeenLastCalledWith(output.text(), expect.any(Function))
+  })
+
+  it('replays the output into the new xterm when a setting recreates it, ignoring the old one\'s late callback', () => {
+    const output = outputOf('hello world')
+    const { rerender } = render(<TerminalPane output={output} fontSize={12} />)
     const first = terminalState.instances[0]
-    first.writeCallbacks.shift()?.()
     expect(first.write).toHaveBeenCalledWith('hello world', expect.any(Function))
 
-    rerender(<TerminalPane rawOutput="hello world" fontSize={16} />)
+    rerender(<TerminalPane output={output} fontSize={16} />)
     expect(first.dispose).toHaveBeenCalled()
     const second = terminalState.instances[1]
     expect(second).toBeDefined()
     expect(second.options.fontSize).toBe(16)
     expect(second.write).toHaveBeenCalledWith('hello world', expect.any(Function))
+
+    act(() => output.append('!'))
+    act(() => first.writeCallbacks.shift()?.())
+    expect(first.write).toHaveBeenCalledTimes(1)
+    expect(second.write).toHaveBeenCalledTimes(1)
+    act(() => second.writeCallbacks.shift()?.())
+    expect(second.write).toHaveBeenLastCalledWith('!', expect.any(Function))
+  })
+
+  it('stops listening when unmounted', () => {
+    const output = outputOf('hello')
+    const view = render(<TerminalPane output={output} />)
+    const term = terminalState.instances[0]
+    term.writeCallbacks.shift()?.()
+    view.unmount()
+    output.append(' more')
+    expect(term.write).toHaveBeenCalledTimes(1)
   })
 
   it('replays saved output only after the first fit, so it is not laid out at the default 80x24', () => {
     // No box yet (hidden / mid view switch): fits are skipped, so nothing may be written.
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 0 })
-    const { rerender } = render(<TerminalPane rawOutput="frame" isVisible={false} />)
+    const output = outputOf('frame')
+    const { rerender } = render(<TerminalPane output={output} isVisible={false} />)
     const term = terminalState.instances[0]
     expect(term.write).not.toHaveBeenCalled()
 
     // The pane gets its real size and becomes visible: the fit runs, then the output is replayed.
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 800 })
-    rerender(<TerminalPane rawOutput="frame" isVisible />)
+    rerender(<TerminalPane output={output} isVisible />)
     expect(term.write).toHaveBeenCalledWith('frame', expect.any(Function))
   })
 
   it('queues later output until the active xterm write finishes', () => {
-    const { rerender } = render(<TerminalPane rawOutput="hello" />)
+    const output = outputOf('hello')
+    render(<TerminalPane output={output} />)
     const term = terminalState.instances[0]
 
     expect(term.write).toHaveBeenCalledTimes(1)
-    rerender(<TerminalPane rawOutput="hello world" />)
+    act(() => output.append(' world'))
     expect(term.write).toHaveBeenCalledTimes(1)
 
-    term.writeCallbacks.shift()?.()
+    act(() => term.writeCallbacks.shift()?.())
     expect(term.write).toHaveBeenCalledTimes(2)
     expect(term.write).toHaveBeenLastCalledWith(' world', expect.any(Function))
   })
 
   it('forwards terminal keystrokes through onData', () => {
     const onData = vi.fn()
-    render(<TerminalPane rawOutput="" onData={onData} />)
+    render(<TerminalPane output={outputOf()} onData={onData} />)
     const term = terminalState.instances[0]
 
     term.onDataHandler?.('\r')
@@ -174,7 +312,7 @@ describe('TerminalPane', () => {
   })
 
   it('preserves raw line-ending semantics for TUI apps', () => {
-    render(<TerminalPane rawOutput="" />)
+    render(<TerminalPane output={outputOf()} />)
     const term = terminalState.instances[0]
 
     expect(term.options.convertEol).toBe(false)
@@ -182,27 +320,27 @@ describe('TerminalPane', () => {
 
   it('notifies terminal size changes through onResize', () => {
     const onResize = vi.fn()
-    render(<TerminalPane rawOutput="" onResize={onResize} />)
+    render(<TerminalPane output={outputOf()} onResize={onResize} />)
     expect(onResize).toHaveBeenCalledWith(80, 24)
   })
 
   it('re-notifies the PTY size when the pane becomes visible again, even if unchanged (shared PTY may have been resized)', () => {
     const onResize = vi.fn()
-    const { rerender } = render(<TerminalPane rawOutput="" onResize={onResize} isVisible={false} />)
+    const { rerender } = render(<TerminalPane output={outputOf()} onResize={onResize} isVisible={false} />)
     onResize.mockClear()
-    rerender(<TerminalPane rawOutput="" onResize={onResize} isVisible />)
+    rerender(<TerminalPane output={outputOf()} onResize={onResize} isVisible />)
     expect(onResize).toHaveBeenCalledWith(80, 24)
   })
 
   it('never notifies the PTY while the container has no box', () => {
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 0 })
     const onResize = vi.fn()
-    render(<TerminalPane rawOutput="" onResize={onResize} />)
+    render(<TerminalPane output={outputOf()} onResize={onResize} />)
     expect(onResize).not.toHaveBeenCalled()
   })
 
   it('does not autofocus when disabled', () => {
-    render(<TerminalPane rawOutput="" autoFocus={false} />)
+    render(<TerminalPane output={outputOf()} autoFocus={false} />)
     const term = terminalState.instances[0]
 
     expect(term.focus).not.toHaveBeenCalled()

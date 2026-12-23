@@ -50,10 +50,23 @@ export function utf8Bytes(text: string): Uint8Array {
   return encoder.encode(text)
 }
 
-/** Make whatever a transport rejected with (Tauri rejects with a bare string) a proper `Error`. */
+/** `code` of a `create_agent` refused because `maxAgents` processes are running (`as_proto::ERROR_CODE_MAX_AGENTS`). */
+export const ERROR_MAX_AGENTS = 'max-agents'
+
+/** The daemon's machine-readable error code, if it sent one (older daemons do not). */
+export function errorCode(err: unknown): string | undefined {
+  const code = (err as { code?: unknown } | null | undefined)?.code
+  return typeof code === 'string' ? code : undefined
+}
+
+/** Make whatever a transport rejected with (a string, or the shell's `{ message, code? }`) a proper `Error`, keeping the code. */
 export function toError(err: unknown): Error {
   if (err instanceof Error) return err
   if (typeof err === 'string') return new Error(err)
-  if (err && typeof err === 'object' && 'message' in err) return new Error(String((err as { message: unknown }).message))
+  if (err && typeof err === 'object' && 'message' in err) {
+    const error = new Error(String((err as { message: unknown }).message))
+    const code = errorCode(err)
+    return code ? Object.assign(error, { code }) : error
+  }
   return new Error(String(err))
 }

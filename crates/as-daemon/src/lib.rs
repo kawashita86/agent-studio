@@ -49,12 +49,10 @@ impl SessionCatalogs {
 pub struct UsageOptions {
     /// Log folders to scan (every Claude profile and `~/.codex` by default).
     pub sources: Option<Vec<as_core::usage::store::UsageSource>>,
-    /// Claude profiles whose plan limits are polled (every `~/.claude*` by default).
-    pub profiles: Option<Vec<as_core::usage::limits_client::ClientProfile>>,
-    /// The HTTP client of the limits poll (real `reqwest` by default; tests never hit the network).
-    pub http: Option<Arc<dyn as_core::usage::limits_client::HttpClient>>,
-    /// Where OAuth sign-ins come from (`.credentials.json` / Keychain by default).
-    pub credentials: Option<Arc<dyn as_core::usage::limits_client::CredentialReader>>,
+    /// Claude profiles whose plan limits are shown (every `~/.claude*` by default).
+    pub profiles: Option<Vec<as_core::sessions::ClaudeProfile>>,
+    /// The home folder of the Claude profiles and their `.claude.json` (tests).
+    pub claude_home: Option<std::path::PathBuf>,
 }
 
 /// Knobs that tests override; `Default` is the production setup.
@@ -78,6 +76,9 @@ pub struct DaemonOptions {
     pub overview_config_dirs: Option<Vec<std::path::PathBuf>>,
     /// Run the usage service (log scanner, plan limits, alerts).
     pub usage: bool,
+    /// Give Claude agents the status line that reports the plan limits (it reads the Claude
+    /// settings of their project and profile; off in tests).
+    pub claude_status_line: bool,
     /// Start the MCP server (binds a loopback port, writes the manager workspace).
     pub mcp: bool,
     /// Replaces the provider CLI of headless runs (tests).
@@ -93,7 +94,7 @@ pub struct DaemonOptions {
     /// Check GitHub Releases at start and every 6 h (when the config allows it).
     pub updates: bool,
     /// The HTTP client of the update check (real `reqwest` by default; tests never hit the network).
-    pub update_http: Option<Arc<dyn as_core::usage::limits_client::HttpClient>>,
+    pub update_http: Option<Arc<dyn as_core::http::HttpClient>>,
 }
 
 impl Default for DaemonOptions {
@@ -109,6 +110,7 @@ impl Default for DaemonOptions {
             overview: true,
             overview_config_dirs: None,
             usage: true,
+            claude_status_line: true,
             mcp: true,
             headless_override: None,
             usage_options: UsageOptions::default(),

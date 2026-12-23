@@ -204,6 +204,7 @@ export function mockUsageState(): UsageState {
         configDir: '~/.claude',
         plan: 'Max',
         status: 'ok',
+        reason: null,
         windows: [
           win('session', 'session', '5-hour window', 42, 2 * 3_600_000 + 10 * 60_000),
           win('weekly', 'weekly', 'Weekly', 78, 3 * 86_400_000)
@@ -286,12 +287,34 @@ export function emptyTerminalLayout(projectDir: string): FreeTerminalLayout {
 }
 
 /** Shown in an agent's terminal until real PTY output flows (G1). */
-export function sampleTerminalBuffer(name: string): string[] {
-  return [
-    '\x1b[38;5;173m●\x1b[0m \x1b[1mAgent Studio\x1b[0m \x1b[2m(stub bridge, no daemon connected)\x1b[0m\r\n',
-    `\x1b[2magent:\x1b[0m ${name}\r\n`,
-    '\r\n',
-    '\x1b[32m✓\x1b[0m This terminal shows fixture output. Real agents arrive with the daemon bridge (G1).\r\n',
-    '\x1b[38;5;173m>\x1b[0m '
+/** Invented terminal output of the browser-only demo (also used for the README screenshots). */
+const DEMO_TERMINALS: Record<string, string[]> = {
+  'refactor-parser': [
+    '\x1b[38;5;173m>\x1b[0m Split the parser into a tokenizer and a tree builder.',
+    '',
+    '\x1b[32m●\x1b[0m The parser mixes both steps in one function. I will move the token rules first.',
+    '',
+    '\x1b[32m●\x1b[0m \x1b[1mEdit\x1b[0m src/parser/tokenizer.ts \x1b[32m+84\x1b[0m',
+    '\x1b[32m●\x1b[0m \x1b[1mEdit\x1b[0m src/parser/index.ts \x1b[32m+18\x1b[0m \x1b[31m-71\x1b[0m',
+    '\x1b[32m●\x1b[0m \x1b[1mRun\x1b[0m npm test -- parser',
+    '  \x1b[2m42 passed, 0 failed (1.8 s)\x1b[0m',
+    '',
+    '\x1b[38;5;173m✳\x1b[0m Updating the callers…'
+  ],
+  'fix-flaky-tests': [
+    '\x1b[38;5;173m>\x1b[0m The upload test fails one time in ten.',
+    '',
+    '\x1b[32m●\x1b[0m \x1b[1mRun\x1b[0m npm test -- upload --repeat 50',
+    '  \x1b[2m46 passed, 4 failed\x1b[0m',
+    '\x1b[32m●\x1b[0m The test reads the file before the write has finished. It now waits for the close event.',
+    '\x1b[32m●\x1b[0m \x1b[1mRun\x1b[0m npm test -- upload --repeat 200',
+    '  \x1b[2m200 passed, 0 failed\x1b[0m',
+    '',
+    'Fixed. The change is 6 lines in upload.test.ts.'
   ]
+}
+
+export function sampleTerminalBuffer(name: string): string[] {
+  const lines = DEMO_TERMINALS[name] ?? [`\x1b[2magent:\x1b[0m ${name}`, '', '\x1b[32m✓\x1b[0m Demo output: no daemon is connected.']
+  return [...lines, '', '\x1b[38;5;173m>\x1b[0m '].join('\r\n').split(/(?<=\r\n)/)
 }

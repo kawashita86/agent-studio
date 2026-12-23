@@ -1,19 +1,15 @@
-//! Usage over the socket: logs on disk, a fake HTTP layer and fake sign-ins; never the
-//! developer's real `~/.claude*`, `~/.codex` or the network.
+//! Usage over the socket: logs and status line files on disk; never the developer's real
+//! `~/.claude*` or `~/.codex`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use as_core::agents::fake_pty::FakePtyBackend;
 use as_core::paths::Paths;
-use as_core::sessions::{ClaudeSessionCatalog, CodexSessionCatalog};
-use as_core::usage::credentials::{CredentialResult, Secret};
-use as_core::usage::limits_client::{
-    ClientProfile, CredentialReader, HttpClient, HttpError, HttpRequest, HttpResponse,
-};
+use as_core::sessions::{ClaudeProfile, ClaudeSessionCatalog, CodexSessionCatalog};
 use as_core::usage::report::UsageReportProvider;
+use as_core::usage::status_line::ClaudeStatusLine;
 use as_core::usage::store::UsageSource;
 use as_core::usage::types::{ProfileStatus, UsagePeriod, UsageProvider};
 use as_core::{ManagerOptions, UsageSettings};
@@ -23,40 +19,9 @@ use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_util::sync::CancellationToken;
 
-const TOKEN: &str = "sk-ant-oat01-SECRET-TOKEN-VALUE";
-
-struct FakeHttp {
-    calls: AtomicUsize,
-    body: String,
-}
-impl HttpClient for FakeHttp {
-    fn get(&self, request: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(request.bearer.expose(), TOKEN);
-        Ok(HttpResponse {
-            status: 200,
-            retry_after: None,
-            body: self.body.clone(),
-        })
-    }
-}
-
-struct FakeCreds;
-impl CredentialReader for FakeCreds {
-    fn read(&self, _dir: &Path, _is_default: bool) -> CredentialResult {
-        CredentialResult::Ok {
-            token: Secret::new(TOKEN),
-            expires_at: None,
-            plan: Some("Max".into()),
-            identity: "id".into(),
-        }
-    }
-}
-
 struct Rig {
     _dir: tempfile::TempDir,
     paths: Paths,
-    http: Arc<FakeHttp>,
     stop: CancellationToken,
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
@@ -77,6 +42,27 @@ fn claude_line(id: &str, ts: &str, input: u64, output: u64) -> String {
 
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// What the status line of a Claude agent of this profile saved.
+fn claude_figures(paths: &Paths, home: &Path, config_dir: &Path) {
+    write(
+        &config_dir.join(".claude.json"),
+        &json!({"oauthAccount": {"accountUuid": "u", "organizationUuid": "o",
+            "organizationType": "claude_max"}})
+        .to_string(),
+    );
+    let key = ClaudeStatusLine::new(paths.claude_status_dir(), home.to_path_buf())
+        .account(config_dir)
+        .key;
+    let resets = chrono::Utc::now().timestamp() + 3600;
+    write(
+        &paths.claude_status_dir().join(key).join("a1.json"),
+        &json!({"cost": {"total_api_duration_ms": 10}, "rate_limits": {
+            "five_hour": {"used_percentage": 4, "resets_at": resets},
+            "seven_day": {"used_percentage": 0, "resets_at": resets + 86_400}}})
+        .to_string(),
+    );
 }
 
 /// A Codex rollout whose newest `token_count` carries a 95 % session window, written just now.
@@ -120,10 +106,7 @@ async fn start(alerts: bool) -> (Rig, PathBuf, PathBuf) {
     if alerts {
         enable_alerts(&paths);
     }
-    let http = Arc::new(FakeHttp {
-        calls: AtomicUsize::new(0),
-        body: include_str!("../../as-core/src/usage/fixtures/claude-oauth-usage.json").to_string(),
-    });
+    claude_figures(&paths, dir.path(), &dir.path().join("claude"));
     let backend = FakePtyBackend::new();
     let options = DaemonOptions {
         manager: ManagerOptions {
@@ -145,6 +128,7 @@ async fn start(alerts: bool) -> (Rig, PathBuf, PathBuf) {
         overview: false,
         overview_config_dirs: Some(Vec::new()),
         usage: true,
+        claude_status_line: false,
         mcp: false,
         updates: false,
         update_http: None,
@@ -162,13 +146,12 @@ async fn start(alerts: bool) -> (Rig, PathBuf, PathBuf) {
                     max_depth: 5,
                 },
             ]),
-            profiles: Some(vec![ClientProfile {
+            profiles: Some(vec![ClaudeProfile {
                 config_dir: dir.path().join("claude").to_string_lossy().into_owned(),
                 label: "default".into(),
                 is_default: true,
             }]),
-            http: Some(http.clone()),
-            credentials: Some(Arc::new(FakeCreds)),
+            claude_home: Some(dir.path().to_path_buf()),
         },
         skills: Some(as_core::skills::SkillScanOptions {
             claude_config_dirs: Vec::new(),
@@ -191,7 +174,6 @@ async fn start(alerts: bool) -> (Rig, PathBuf, PathBuf) {
         Rig {
             _dir: dir,
             paths,
-            http,
             stop,
             task,
         },
@@ -226,7 +208,7 @@ async fn usage_state_summary_report_and_limits_over_the_socket() {
     let mut events = client.take_events().unwrap();
 
     let state = client.refresh_usage().await.unwrap();
-    // limits: one profile, from the fixture through the fake HTTP layer
+    // limits: one profile, from what the status line saved
     assert_eq!(state.claude.len(), 1);
     let p = &state.claude[0];
     assert_eq!(
@@ -244,9 +226,6 @@ async fn usage_state_summary_report_and_limits_over_the_socket() {
     assert_eq!(codex.windows[0].used_percent, 95.0);
     assert!(state.data_version > 0);
     assert!(!state.indexing.indexing);
-    // the token never travels
-    assert!(!serde_json::to_string(&state).unwrap().contains(TOKEN));
-    assert!(rig.http.calls.load(Ordering::SeqCst) >= 1);
 
     // summary: 4 200 + 1 100 tokens today (Claude 1000+200+3000+400, Codex 1000+100)
     let today = client
@@ -289,10 +268,9 @@ async fn usage_state_summary_report_and_limits_over_the_socket() {
 
     rig.stop.cancel();
     rig.task.await.unwrap().unwrap();
-    // the cache is flushed on shutdown, with no message text and no credential
+    // the cache is flushed on shutdown, with no message text
     let cache = std::fs::read_to_string(rig.paths.usage_cache_file()).unwrap();
     assert!(cache.contains("claude-sonnet-4-6"));
-    assert!(!cache.contains(TOKEN));
 }
 
 #[tokio::test]

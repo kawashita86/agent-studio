@@ -104,8 +104,14 @@ export function MarkdownPreview({ agentId, filePath, content, onOpenFile, theme,
 
   // Stable renderers: a new `components` object would give react-markdown new element types on every render and
   // remount the whole document (images would flash back to their placeholder).
-  const components = useMemo<Components>(
-    () => ({
+  const components = useMemo<Components>(() => {
+    const followLink = (href: string | undefined) => {
+      const target = resolveLink(href, filePath)
+      if (target.kind === 'external') void window.hydra.openExternal(target.url).catch(() => {})
+      else if (target.kind === 'anchor') scrollToAnchor(scrollRef.current, target.id)
+      else if (target.kind === 'file') onOpenFileRef.current(target.path)
+    }
+    return {
       a: ({ href, children, node: _node, ...rest }) => (
         <a
           {...rest}
@@ -114,10 +120,7 @@ export function MarkdownPreview({ agentId, filePath, content, onOpenFile, theme,
           onClick={(e) => {
             // Never let the webview navigate away from the app.
             e.preventDefault()
-            const target = resolveLink(href, filePath)
-            if (target.kind === 'external') void window.hydra.openExternal(target.url).catch(() => {})
-            else if (target.kind === 'anchor') scrollToAnchor(scrollRef.current, target.id)
-            else if (target.kind === 'file') onOpenFileRef.current(target.path)
+            followLink(href)
           }}
         >
           {children}
@@ -125,7 +128,7 @@ export function MarkdownPreview({ agentId, filePath, content, onOpenFile, theme,
       ),
       pre: ({ children, node, ...rest }) => {
         const mermaid = mermaidSource(node as HastNode | undefined)
-        if (mermaid !== null) return <MermaidDiagram code={mermaid} theme={theme} />
+        if (mermaid !== null) return <MermaidDiagram code={mermaid} theme={theme} onLink={followLink} />
         return <pre {...rest}>{children}</pre>
       },
       img: ({ src, alt, node: _node, ...rest }) => {
@@ -136,9 +139,8 @@ export function MarkdownPreview({ agentId, filePath, content, onOpenFile, theme,
         }
         return <ImagePlaceholder label={alt || src || 'image'} title={src} />
       }
-    }),
-    [filePath, loadImage, loadedImage, theme]
-  )
+    }
+  }, [filePath, loadImage, loadedImage, theme])
 
   return (
     <div ref={scrollRef} className={styles.scroll} data-testid="markdown-preview">

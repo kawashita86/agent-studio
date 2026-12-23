@@ -44,6 +44,35 @@ pub enum ClientMsg {
     Request { id: u64, req: Request },
 }
 
+/// Machine-readable code of a refused `CreateAgent`: `maxAgents` running processes are reached.
+pub const ERROR_CODE_MAX_AGENTS: &str = "max-agents";
+
+/// A failed request: the text to show and, for errors a client can act on, a code.
+/// Serializes as `{ message, code? }` (the shell hands it to the front end).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RequestError {
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+impl From<String> for RequestError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            code: None,
+        }
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RequestError {}
+
 /// daemon -> client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
@@ -53,6 +82,11 @@ pub enum ServerMsg {
     Response {
         id: u64,
         result: Result<Response, String>,
+        /// Code of an `Err` result (see [`ERROR_CODE_MAX_AGENTS`]). Optional on both sides: an
+        /// older peer leaves it out or ignores it, so it needs no protocol bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        code: Option<String>,
     },
     /// Pushed without a request.
     Event(Event),
@@ -957,11 +991,18 @@ mod tests {
             round_trip(ServerMsg::Response {
                 id: 2,
                 result: Ok(r),
+                code: None,
             });
         }
         round_trip(ServerMsg::Response {
             id: 3,
             result: Err("boom".into()),
+            code: None,
+        });
+        round_trip(ServerMsg::Response {
+            id: 4,
+            result: Err("full".into()),
+            code: Some(ERROR_CODE_MAX_AGENTS.into()),
         });
         for e in [
             Event::AgentStatus {
@@ -1020,6 +1061,25 @@ mod tests {
         );
         let n = serde_json::to_value(NotificationKind::UsageLimit).unwrap();
         assert_eq!(n, json!("usage_limit"));
+    }
+
+    #[test]
+    fn the_error_code_is_optional_both_ways() {
+        // An older daemon sends none.
+        let old: ServerMsg = serde_json::from_value(
+            json!({"type":"response","payload":{"id":1,"result":{"Err":"full"}}}),
+        )
+        .unwrap();
+        assert!(matches!(old, ServerMsg::Response { code: None, .. }));
+        // Without a code the frame is what older clients already know.
+        let frame = serde_json::to_value(&old).unwrap();
+        assert!(frame["payload"].get("code").is_none());
+        // Unknown fields are ignored.
+        let newer: ServerMsg = serde_json::from_value(
+            json!({"type":"response","payload":{"id":1,"result":{"Err":"x"},"later":true}}),
+        )
+        .unwrap();
+        assert!(matches!(newer, ServerMsg::Response { id: 1, .. }));
     }
 
     #[test]

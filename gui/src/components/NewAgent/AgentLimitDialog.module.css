@@ -1,0 +1,54 @@
+/* Wider than the shared dialog (doubled to win over it), so that the three button labels stay on one line. */
+.panel.panel {
+  width: min(560px, calc(100vw - 32px));
+  max-width: none;
+}
+
+.list {
+  max-height: 40vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  align-items: baseline;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.row:hover {
+  background: var(--color-surface-hover);
+}
+
+.name {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project,
+.warning {
+  grid-column: 2;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.time {
+  grid-column: 3;
+  grid-row: 1;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.error {
+  color: var(--color-status-error);
+  overflow-wrap: anywhere;
+}

@@ -118,6 +118,7 @@ async fn create_respects_the_agent_limit() {
     ));
     let r = t.create_agent(Parameters(create_params(&dir))).await;
     assert!(is_error(&r) && text(&r).contains("maximum"), "{}", text(&r));
+    assert!(text(&r).contains("studio_kill_agent"), "{}", text(&r));
 }
 
 #[tokio::test]

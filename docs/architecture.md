@@ -26,9 +26,10 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
 * Frames: `tokio_util::codec::LengthDelimitedCodec` (u32 BE length, max frame 16 MB) carrying one JSON value each.
 * Messages (`as-proto`, adjacently tagged `{"type": "...", "payload": ...}`, snake_case names; `Vec<u8>` fields are base64):
   * client -> daemon: `ClientMsg::Request { id: u64, req: Request }`
-  * daemon -> client: `ServerMsg::Response { id, result: Result<Response, String> }` and
+  * daemon -> client: `ServerMsg::Response { id, result: Result<Response, String>, code? }` and
     `ServerMsg::Event(Event)` (pushed, no id). A frame that does not parse gets a `Response` with the request's id
-    (0 when unknown) and an error string; the connection stays open (an oversized/broken frame closes it).
+    (0 when unknown) and an error string; the connection stays open (an oversized/broken frame closes it). `code` is an optional machine-readable error
+    code next to an `Err` (today only `max-agents`, a `CreateAgent` refused by `maxAgents`); older peers omit or ignore it.
   * `Request` (P2): `Hello`, `Ping`, `ListAgents`, `GetAgent`, `CreateAgent`, `KillAgent`, `RemoveAgent`,
     `RestartAgent`, `SendInput` (submit queue), `SendRaw` (bytes), `Resize`, `Broadcast`, `RenameAgent`, `SetModel`,
     `ToggleYolo`, `SetGlobalYolo`, `Subscribe`, `Unsubscribe`, `GetConfig`, `UpdateConfig` (JSON patch), `Preflight`,
@@ -102,7 +103,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   for Codex, OpenCode and unmatched Claude agents (the `AgentWaiting` event itself still goes to the clients for the
   sidebar flag).
 * **Usage (P7, `as_core::usage` + `as-daemon::services`)**: one `UsageService` in the daemon, all of it synchronous and run from
-  `spawn_blocking` (`usage_loop` calls `tick()` every 5 s, the service decides what is due).
+  `spawn_blocking` (`usage_loop` calls `tick()` every 5 s: the plan limits are read each time, the logs when due).
   * *Tokens*: `UsageStore` scans `~/.claude*/projects/**/*.jsonl` (also `subagents/`) and `$CODEX_HOME|~/.codex/{sessions,archived_sessions}`
     incrementally: per file it remembers size, mtime, inode and the byte offset of the last complete line (a partial last line waits, a
     file that shrank or changed inode is forgotten and re-read, a deleted file keeps what it added). Claude lines count once per
@@ -113,16 +114,32 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     every 30 s and on shutdown; a version or pricing-version change means one full rescan); it holds counts, models, project paths and
     timestamps, never message text or credentials. Rescan every 60 s (cheap: only appended bytes), first full index of ~1 GB of
     logs takes ~20 s in a debug build and is shown as "Indexing usage... 40 %".
-  * *Plan limits*: Claude per profile through `GET https://api.anthropic.com/api/oauth/usage` (`Authorization: Bearer`,
-    `anthropic-beta: oauth-2025-04-20`, 15 s timeout, blocking `reqwest` + rustls behind the `HttpClient` trait). The token comes from
-    `<configDir>/.credentials.json` or, on macOS, the Keychain item `Claude Code-credentials[-<sha256(configDir)[..8]]` through
-    `security find-generic-password -w`; it is **never refreshed** (that rotates the refresh token), never logged, never cached, never
-    sent to a client: it lives in a `Secret` (redacted `Debug`) from the credential reader to the request and `UsageState` only has
-    percentages, reset times and labels. 401/403 = "sign-in expired" (last values kept, the rejected token is not sent again), 429/5xx/
-    network errors back off 60 s, 2 min, 5 min, 10 min (a larger `Retry-After` wins), a denied Keychain is not asked again for 24 h,
-    two profiles signed in to one account are shown once. Codex limits are passive: the newest `rate_limits` of any rollout line
-    (`ESTIMATED`, with its age). Cadence: every 5 min, every 60 s while any client reported `UsageVisible(true)` (a per-connection flag,
-    cleared when the client disconnects), and once more (throttled to 60 s) after a Claude agent goes working -> idle.
+  * *Plan limits*: Claude's come from Claude Code's **status line** (`usage::status_line`), the only documented source; no token is
+    read and no request is made. `spawn_locked` gives every interactive Claude agent `--settings
+    <data>/claude-status/<agentId>.settings.json`, a file holding only `statusLine` (headless runs are unchanged; any failure just
+    leaves it out). Its command saves the JSON Claude Code pipes in to `claude-status/<account key>/<agentId>.json`. The account
+    key is a hash of `oauthAccount.accountUuid` + `organizationUuid` of the profile's `.claude.json` (of the config dir when
+    missing), taken at spawn, so another sign-in starts with its own figures; the plan label comes from `organizationType` and the
+    rate-limit tier. Because `--settings` hides the user's status line, the effective one is resolved first (project
+    `settings.local.json`, project `settings.json`, profile `settings.json`), its other fields are carried over and its command is
+    chained. `disableAllHooks` or an unknown `statusLine` shape: nothing is injected.
+
+    | System | User status line | Command |
+    |---|---|---|
+    | Linux, macOS | any | `sh '<status.sh>' '<out>' ['<user command>']` (the user command is `exec`ed with `sh -c`) |
+    | Windows | none | `powershell ... -File "<status.ps1>" "<out>"` (valid in Git Bash and PowerShell) |
+    | Windows | yes, Git Bash found | `'<bash.exe>' '<status.sh>' '<out>' '<user command>'` (run by the same bash) |
+    | Windows | yes, no Git Bash | not injected |
+
+    Git Bash (`status_line::git_bash`) is `CLAUDE_CODE_GIT_BASH_PATH`, else `bin/bash.exe` of the `git.exe` on the agent's `PATH`,
+    else a standard install folder; never a `bash.exe` under `System32` or `WindowsApps` (WSL). The scripts are rewritten at every
+    daemon start (LF endings), which also deletes files older than 8 days; an agent's settings file goes with the agent.
+    `StatusLimitsReader` runs on every tick: per window the latest `resets_at` (within 5 min = the same window) and inside it the
+    **highest** percentage, because an idle session can rewrite old figures; passed windows are dropped; `fetchedAt` is the time of
+    the file the figures came from. Two profiles of one account are shown once (the default wins). A profile without figures is
+    `not-signed-in` or `unavailable` with a `reason` (`waiting`, `no-plan-limits`, `own-status-line`, `hooks-disabled`). New
+    situations are new reasons, not new statuses, so that an older window can still decode a newer daemon. Codex limits are
+    passive: the newest `rate_limits` of any rollout line (`ESTIMATED`, with its age).
   * *Alerts* (`usage.alertsEnabled`, default off): once per (provider, account, window, resetsAt, threshold) when a window passes the
     session/weekly alert level (default 80 % / 90 %, other windows 85 %); windows without a reset time, already reset, from a Claude
     account that is not `ok` or from a Codex line older than 30 min never alert. The config's soft daily budgets
@@ -136,7 +153,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
 * **MCP server (P8, `as-daemon::mcp`)**: started with the daemon (`DaemonOptions::mcp`) on `127.0.0.1:<random port>` with
   `rmcp` 3.8 (streamable HTTP, sessions, mounted at `/mcp` of an `axum` router). Tools (Hydra's `hydra_*` renamed, same parameters
   and limits, input validated, errors are tool errors with `isError`): `studio_list_agents`, `studio_create_agent` (never a manager;
-  `projectDir` must be an existing absolute folder; respects `maxAgents`), `studio_send_prompt`, `studio_get_output` (recent output
+  `projectDir` must be an existing absolute folder; respects `maxAgents`, and the refusal suggests `studio_kill_agent`), `studio_send_prompt`, `studio_get_output` (recent output
   as plain text: escape sequences and control characters removed, `\r` redraws collapsed, last N lines, at most 100 000
   characters, the end is kept), `studio_broadcast`, `studio_kill_agent`, `studio_restart_agent`. **Auth**: every request needs
   `Authorization: Bearer <token>`; the token is random per daemon start (two v4 UUIDs), kept in memory and in the workspace's
@@ -191,7 +208,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
 * **Updates (P10, `as_core::updates`)**: `GetUpdateState` (no network) / `CheckForUpdates` (asks now, also with `checkForUpdates: false`)
   answer `Response::UpdateState`; `Event::UpdateAvailable(UpdateState)` is pushed once per newly found version. The daemon checks 10 s
   after start and every 6 h when `checkForUpdates` is on: one `GET https://api.github.com/repos/kawashita86/agent-studio/releases/latest`
-  through the `HttpClient` seam of the usage limits (empty bearer = no `Authorization` header). `404` = no release yet, network errors /
+  through the `HttpClient` seam of `as_core::http` (no credential). `404` = no release yet, network errors /
   rate limits only change `UpdateState.status` (`offline`, `rate_limited`, `failed`), drafts and prereleases are ignored, versions are
   compared as semver. The state carries the install method guessed from `$APPIMAGE` and `current_exe()` (`appimage`, `deb`,
   `mac_app`, `msi`, `manual` for dev builds and hand-copied binaries) and a one-sentence upgrade `hint` with the download URL of the installer that
@@ -244,12 +261,19 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 
 
 * **Shell (Rust, generic).** `as_gui::link::DaemonLink` owns one shared `DaemonClient`. Commands: `app_info`, `daemon_request`
-  (JSON of `Request` in, JSON of `Response` out, daemon errors as the rejection text, no per-method code) and `daemon_status`. At
+  (JSON of `Request` in, JSON of `Response` out, daemon errors as a `{ message, code? }` rejection, no per-method code),
+  `daemon_status` and `next_events` (below). At
   start, in the background (never blocking the window), it runs `ensure_daemon` (the GUI binary hosts the daemon: `current_exe daemon
-  --home <root>`), forwards every `Event` as `daemon-event` and announces `daemon-status` `{ connected, error? }`. When the connection
+  --home <root>`), queues every `Event` and every status change `{ connected, error? }` for the page. When the connection
   drops it reconnects with backoff (0.5 s doubling to 5 s) through `ensure_daemon` (so a stopped daemon is started again)
   and announces `connected: true`, which is the front end's cue to re-subscribe. Data dir: `AGENT_STUDIO_HOME` or `--home <dir>`.
   Closing the window stops the daemon only when no agent runs (see the quit flow).
+* **Events are pulled** (`as_gui::event_queue`). The page calls `next_events { session }` in one loop (`tauriTransport.ts`) and gets
+  the queued `{ event }` / `{ status }` items in order: at once, or when something arrives, or an empty batch after 25 s; about
+  1 MB per batch. `emit` and `Channel` are not used for this, because Tauri runs them as `eval` scripts that WebKitGTK retains.
+  A new `session` (page reload) takes over: the older request is released, queued events are dropped (the new page reads the state
+  itself) and the latest queued status is kept. More than about 16 MB waiting: the queue is dropped and the page gets a
+  disconnected then the current status, which makes it re-subscribe (the dropped terminal output is not replayed to open panes).
 * **Subscriptions** live in the TypeScript layer (`daemonApi.ts` / `streams.ts`): the GUI subscribes every non-idle agent (the daemon
   pushes output only to subscribed connections), serves `getAgentBuffer` from `Subscribe`'s buffer, forgets removed agents and resubscribes
   after a reconnect. It reports window focus with `ClientFocus`, so OS notifications appear only while the GUI is unfocused.
@@ -286,7 +310,7 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
     found by polling `GetGuiKeybindings`' `stamp` once a second.
 * **Dev bridge** (`agent-studio --dev-bridge [--home DIR]`, dev/test tool): no window, the same plumbing behind a WebSocket on
   `127.0.0.1:<random port>`; connections need `?token=<random token>`; one line `DEV_BRIDGE ws://127.0.0.1:<port> token=<token>` goes
-  to stdout. Frames: `{id, request}` -> `{id, result|error}`, pushes `{event}` / `{status}`. It lets the Vite UI run in a normal browser
+  to stdout. Frames: `{id, request}` -> `{id, result|error, code?}`, pushes `{event}` / `{status}`. It lets the Vite UI run in a normal browser
   (`?bridge=...&token=...`) against a real daemon in a temp home, for browser automation and screenshots. Several tabs share the shell's
   one daemon connection (and its subscriptions). Besides protocol requests it answers `{"kind":"shell","command":"log_event","args":{"event":{..}}}` (the renderer log); no
   other shell command exists there.
@@ -310,6 +334,7 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 | `overview-history/` | overview events and samples (8 days, ≤ 20 MB) |
 | `usage-cache.json` | usage store: file offsets, hourly buckets, dedupe keys, newest Codex limits (mode 600) |
 | `usage-alerts.json` | usage alerts already sent (key + when it stops mattering) |
+| `claude-status/` | the status line scripts, one `--settings` file per Claude agent, and what Claude Code reported per account (`<key>/<agentId>.json`; user-only, deleted after 8 days) |
 | `manager-workspace/` | cwd of the MCP manager agent (`.mcp.json` with the bearer token, `CLAUDE.md`, `.claude/settings.local.json`); rewritten at every daemon start |
 
 ## External files read (never written, except skill toggles and the MCP manager)
@@ -318,15 +343,14 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 |------|----------|
 | `~/.claude*/projects/<slug>/<session>.jsonl` (+ `$CLAUDE_CONFIG_DIR`, optional `sessions-index.json`) | session catalog (P4), resume, usage, transcript history |
 | `~/.claude*/sessions/<pid>.json` | live status / "needs you" (undocumented) |
-| `~/.claude*/.credentials.json` / macOS keychain (`security`) | OAuth token for the plan-limits endpoint (read-only, never refreshed, never logged) |
+| `~/.claude*/.claude.json` (`oauthAccount` ids, plan type) and the `settings.json` / `settings.local.json` of profile and project (`statusLine`, `disableAllHooks`) | account key and plan label of the plan limits, the user's own status line. No sign-in token is read |
 | `~/.codex/{sessions,archived_sessions}/**/rollout-*.jsonl` (`$CODEX_HOME`) | Codex session catalog (P4) + usage (tokens and passive limits) |
 | `~/.claude/settings.json`, `~/.claude/plugins`, `~/.codex/skills` | skills tab |
 | `~/.claude*/.claude.json` (`mcpServers`, `projects[dir].{mcpServers,disabledMcpServers,enabledMcpjsonServers,disabledMcpjsonServers}`), `~/.claude*/settings.json` (`permissions.deny` `mcp__<server>__<tool>`), `<project>/.mcp.json`, Claude plugin `.mcp.json` / `plugin.json`; `$CODEX_HOME/config.toml` + `<project>/.codex/config.toml` (`[mcp_servers.*]`); `~/.config/opencode/opencode.json(c)` + `<project>/opencode.json(c)` / `.opencode/` (`mcp`, V1 and V2 layouts) | MCP view (`as_core::mcp`). **Written** only by an explicit change in that view: surgical edits (comments and key order kept: `jsonc-parser` CST, `toml_edit`), atomic rename, a copy of every file first in `<data>/mcp-backups/<change id>/` (last 30 kept, `McpUndo` restores). Literal secrets are masked before anything reaches the GUI |
 
 ## Network access
 
-Only two outgoing requests exist, both from the daemon with a short timeout: the Claude plan limits
-(`api.anthropic.com/api/oauth/usage`, with the user's own OAuth token, opt-out `usage.*`) and the update check
+Only one outgoing request exists, from the daemon with a short timeout: the update check
 (`api.github.com/.../releases/latest`, no credential, opt-out `checkForUpdates: false`). Agents talk to their providers on their own.
 The MCP view's health check (only while that view is open, or on "Test") connects to the MCP servers the user configured, exactly as
 the agent CLIs would (`rmcp` client: stdio servers are started with the configured command and environment, HTTP servers are reached

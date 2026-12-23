@@ -34,7 +34,7 @@ use crate::message::*;
 /// Default time to wait for a response.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-type Pending = StdMutex<HashMap<u64, oneshot::Sender<Result<Response, String>>>>;
+type Pending = StdMutex<HashMap<u64, oneshot::Sender<Result<Response, RequestError>>>>;
 
 struct Shared {
     next_id: AtomicU64,
@@ -85,14 +85,15 @@ impl DaemonClient {
         tokio::spawn(async move {
             while let Some(Ok(frame)) = stream.next().await {
                 match codec::decode::<ServerMsg>(&frame) {
-                    Ok(ServerMsg::Response { id, result }) => {
+                    Ok(ServerMsg::Response { id, result, code }) => {
                         let waiter = reader_shared
                             .pending
                             .lock()
                             .ok()
                             .and_then(|mut p| p.remove(&id));
                         if let Some(tx) = waiter {
-                            let _ = tx.send(result);
+                            let _ =
+                                tx.send(result.map_err(|message| RequestError { message, code }));
                         }
                     }
                     Ok(ServerMsg::Event(event)) => {
@@ -146,7 +147,8 @@ impl DaemonClient {
             bail!("daemon connection closed");
         }
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(result)) => result.map_err(|e| anyhow!(e)),
+            // The `RequestError` stays downcastable, for callers that need its code.
+            Ok(Ok(result)) => result.map_err(anyhow::Error::new),
             Ok(Err(_)) => bail!("daemon connection closed"),
             Err(_) => {
                 self.forget(id);

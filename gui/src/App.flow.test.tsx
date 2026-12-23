@@ -10,6 +10,7 @@ import { RUNNING_PROJECT_ID } from '@shared/types'
 const mockUpdateConfig = vi.fn()
 const mockUseAgents = vi.fn()
 const mockUseViewMode = vi.fn()
+import { TerminalOutput } from './lib/terminalOutput'
 
 vi.mock('./hooks/useConfig', () => ({
   useConfig: () => ({
@@ -243,7 +244,7 @@ function buildAgentsState(importedSessionId: string | null = null) {
       imported.id,
       {
         state: imported,
-        rawOutput: ''
+        output: new TerminalOutput()
       }
     ]
   ])

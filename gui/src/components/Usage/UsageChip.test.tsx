@@ -50,7 +50,7 @@ describe('UsageChip', () => {
   })
 
   it('is a plain Usage button with no windows', () => {
-    renderChip(usageState({ claude: [profile('work', { status: 'expired', windows: [], fetchedAt: null })] }))
+    renderChip(usageState({ claude: [profile('work', { status: 'unavailable', reason: 'waiting', windows: [], fetchedAt: null })] }))
     const button = screen.getByRole('button')
     expect(button.textContent).toBe('Usage')
     expect(button.getAttribute('aria-label')).toBe('Usage and limits')

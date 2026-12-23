@@ -1,7 +1,7 @@
 import { limitSeverity } from '@shared/usage/limits'
 import type { UsageState } from '@shared/usage/types'
 import { formatAge, formatResets } from './format'
-import { buildLimitGroups, lowWindows, profileProblem, type LimitGroup, type TimedWindow } from './model'
+import { buildLimitGroups, isStale, lowWindows, profileProblem, type LimitGroup, type TimedWindow } from './model'
 import { useUsageSettings } from './UsageSettingsContext'
 import { ProviderDot } from './ProviderDot'
 import styles from './LimitRows.module.css'
@@ -61,7 +61,8 @@ function Group({ group, now, compact = false }: { group: LimitGroup; now: number
               <span className={styles.pill}>ESTIMATED</span>
             </>
           )}
-          {profile?.status === 'ok' && 'live'}
+          {profile?.status === 'ok' &&
+            (isStale(profile.fetchedAt, now) && profile.fetchedAt !== null ? `${formatAge(now - profile.fetchedAt)} ago` : 'live')}
         </span>
       </header>
       {!compact && problem && (

@@ -46,6 +46,7 @@ use crate::types::{
     AgentConfig, AgentState, AgentStatus, CreateAgentPayload, MAX_CONCURRENT_AGENTS_HARD_LIMIT,
     ModelId, ProviderId, WorkMode,
 };
+use crate::usage::status_line::ClaudeStatusLine;
 use crate::workspace::PersistedWorkspaceAgent;
 
 // ── Timing and size constants (same values as Hydra) ────────────────────────
@@ -369,6 +370,8 @@ struct Inner {
     provider_paths: HashMap<ProviderId, String>,
     shell_config: ShellConfigProvider,
     claude_profile: ClaudeProfileResolver,
+    /// Gives Claude agents the status line that reports the plan limits.
+    status_line: Option<Arc<ClaudeStatusLine>>,
     /// Extra env for every spawned agent (e.g. the daemon's fixed PATH).
     env_overrides: EnvOverrides,
 }
@@ -631,23 +634,11 @@ impl Shared {
         let shell_config = (inner.shell_config)();
         let claude_profile = inner.claude_profile.clone();
         let base_overrides = inner.env_overrides.clone();
+        let status_line = inner.status_line.clone();
         let m = &mut inner.agents[idx];
 
         m.last_exit_code = None;
         let provider = get_provider(m.state.provider);
-
-        let overridden = self.command_override.as_ref().and_then(|f| f(&m.state));
-        let (cmd, args) = match overridden {
-            Some(spec) => (spec.cmd, spec.args),
-            None => {
-                let raw = SpawnSpec {
-                    cmd: provider_path.unwrap_or_else(|| provider.command.to_string()),
-                    args: provider.build_args(&m.state),
-                };
-                let wrapped = wrap_with_shell_current(&raw, &shell_config);
-                (wrapped.cmd, wrapped.args)
-            }
-        };
 
         let mut overrides: EnvOverrides = base_overrides;
         if m.state.provider == ProviderId::Claude {
@@ -660,11 +651,42 @@ impl Shared {
         }
         overrides.insert("TERM".into(), Some("xterm-256color".into()));
         overrides.insert("FORCE_COLOR".into(), Some("1".into()));
+        let env = build_agent_env_from_process(&overrides);
+
+        let overridden = self.command_override.as_ref().and_then(|f| f(&m.state));
+        let (cmd, args) = match overridden {
+            Some(spec) => (spec.cmd, spec.args),
+            None => {
+                let mut args = provider.build_args(&m.state);
+                if m.state.provider == ProviderId::Claude
+                    && let Some(status_line) = &status_line
+                {
+                    // The profile Claude Code will read, from the environment it is about to get.
+                    let config_dir = env
+                        .get("CLAUDE_CONFIG_DIR")
+                        .filter(|d| !d.is_empty())
+                        .map_or_else(|| status_line.home().join(".claude"), Into::into);
+                    args.extend(status_line.spawn_args(
+                        &id,
+                        &m.state.project_dir,
+                        &config_dir,
+                        &env,
+                    ));
+                }
+                let raw = SpawnSpec {
+                    cmd: provider_path.unwrap_or_else(|| provider.command.to_string()),
+                    args,
+                };
+                let wrapped = wrap_with_shell_current(&raw, &shell_config);
+                (wrapped.cmd, wrapped.args)
+            }
+        };
+
         let request = PtySpawnRequest {
             cmd,
             args,
             cwd: m.state.project_dir.clone(),
-            env: build_agent_env_from_process(&overrides),
+            env,
             cols: m.cols,
             rows: m.rows,
         };
@@ -1081,6 +1103,7 @@ impl AgentManager {
                 // Default 'direct' so a bare manager spawns the CLI as is; the daemon installs the real config.
                 shell_config: Arc::new(ShellConfig::direct),
                 claude_profile: Arc::new(|_, _, _| None),
+                status_line: None,
                 env_overrides: EnvOverrides::new(),
             }),
             events,
@@ -1130,6 +1153,11 @@ impl AgentManager {
     /// the daemon uses it to hand agents `shell::fixed_path()` without touching its own env.
     pub fn set_env_overrides(&self, overrides: EnvOverrides) {
         self.shared.inner.lock().env_overrides = overrides;
+    }
+
+    /// Give Claude agents the status line that reports the plan limits (off by default).
+    pub fn set_claude_status_line(&self, status_line: Arc<ClaudeStatusLine>) {
+        self.shared.inner.lock().status_line = Some(status_line);
     }
 
     /// Claude profile (`CLAUDE_CONFIG_DIR`) resolver; defaults to "keep the daemon's env".
@@ -1262,13 +1290,16 @@ impl AgentManager {
 
     /// Stop and forget an agent. The process gets SIGTERM, then SIGKILL after the grace period.
     pub async fn remove(&self, id: &str) -> bool {
-        let removed = {
+        let (removed, status_line) = {
             let mut inner = self.shared.inner.lock();
             let Some(idx) = inner.idx(id) else {
                 return false;
             };
-            inner.agents.remove(idx)
+            (inner.agents.remove(idx), inner.status_line.clone())
         };
+        if let Some(status_line) = status_line {
+            status_line.forget(id);
+        }
         let worktree = removed
             .state
             .worktree_path
@@ -1991,6 +2022,45 @@ mod tests {
         assert!(!req.env.contains_key("CLAUDE_CODE_CHILD_SESSION"));
     }
 
+    #[tokio::test]
+    async fn claude_agents_get_the_status_line_settings_until_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let status = Arc::new(ClaudeStatusLine::new(
+            home.path().join("data/claude-status"),
+            home.path().to_path_buf(),
+        ));
+        status.install().unwrap();
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        manager.set_claude_status_line(status);
+        // Never the developer's profile.
+        let config = home.path().join(".claude").to_string_lossy().into_owned();
+        manager.set_env_overrides(EnvOverrides::from([(
+            "CLAUDE_CONFIG_DIR".to_string(),
+            Some(config),
+        )]));
+
+        let claude = manager.create(payload()).await.unwrap();
+        let args = backend.request(0).unwrap().args;
+        assert_eq!(args[..3], ["--model", "sonnet", "--settings"]);
+        let settings = std::path::PathBuf::from(&args[3]);
+        assert!(settings.is_file());
+
+        let mut codex = payload();
+        codex.provider = ProviderId::Codex;
+        manager.create(codex).await.unwrap();
+        assert!(
+            !backend
+                .request(1)
+                .unwrap()
+                .args
+                .contains(&"--settings".into())
+        );
+
+        assert!(manager.remove(&claude.id).await);
+        assert!(!settings.exists());
+    }
+
     /// A repository with one commit, isolated from the user's git configuration.
     fn temp_repo() -> Option<tempfile::TempDir> {
         if which::which("git").is_err() {
@@ -2667,7 +2737,7 @@ mod tests {
         }
         for _ in 0..20 {
             let err = manager.create(payload()).await.unwrap_err();
-            assert_eq!(err.to_string(), "Maximum concurrent agents (10) reached");
+            assert_eq!(err.to_string(), "Maximum concurrent agents (30) reached");
             assert_eq!(manager.active_count(), MAX_CONCURRENT_AGENTS_HARD_LIMIT);
         }
         assert_eq!(backend.spawn_count(), MAX_CONCURRENT_AGENTS_HARD_LIMIT);

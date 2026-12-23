@@ -186,24 +186,16 @@ included, so a test reading "the next frame" can get an event instead of its res
   `cargo add --features` merges with what is there, so check `Cargo.toml` after it. The blocking client is created lazily on the
   first request and must be used from a blocking thread (`spawn_blocking`), never from async code. aws-lc-sys needs a C compiler
   (fine on Linux/macOS; on Windows MSVC it may want NASM or cmake): switch to the `ring` provider if that bites.
-- **Never let a credential reach a formatter.** `credentials::Secret` has a redacted `Debug`; the HTTP request keeps the bearer in
-  one, errors from the transport carry no text (`HttpError` is a unit struct) and tests assert the token is absent from every
-  `Debug`/JSON of results, the cache and the logs. Keep new code that touches the token behind `Secret::expose()`.
-- **The OAuth usage endpoint answers both shapes.** `limits[]` (`kind`, `percent` integer 0-100: `1` is 1 %, a float strictly in
-  (0,1) is a fraction) and the legacy `five_hour`/`seven_day*` keys; parse `limits[]` first, legacy only when it yields nothing.
-  `~/.claude` with an old `expiresAt` simply reads "Sign-in expired" until a Claude agent runs in that profile (we never refresh).
 - **Usage rows are per profile, ordered like `list_profiles`.** With `CLAUDE_CONFIG_DIR` set (as in this repo's own shell), that
   profile comes right after the default one. Not a bug.
 - **Daily totals are in the local zone; compare with the same zone.** A cross-check against `jq`/python must bucket by local
   midnight (`astimezone()`), dedupe by `message.id:requestId` and skip `<synthetic>`; finished days then match to the token. Today's
   figure keeps moving while a session writes logs.
-- **Hash a path for the Keychain service the way Claude Code does:** `Claude Code-credentials-<first 8 hex of sha256(configDir)>`
-  for non-default profiles (the default profile has no suffix).
 - **Snapshot tests of the usage overlay** share the Overview tests' fixed clock (`overview_tests::NOW`, UTC); fixtures live in
   `as_tui::usage::model::fixtures` (`cfg(test)`). New insta snapshots land as `.snap.new`: review, then run once with
   `INSTA_UPDATE=always` and delete leftover `.snap.new` files.
-- **Daemon tests must pin the usage sources.** `DaemonOptions::usage_options` (sources, profiles, http, credentials) keeps tests off
-  the real `~/.claude*`, `~/.codex` and the network; leave `sources: Some(vec![])` in new test harnesses.
+- **Daemon tests must pin the usage sources.** `DaemonOptions::usage_options` (sources, profiles, claude_home) and `claude_status_line: false`
+  keep tests off the real `~/.claude*` and `~/.codex`; leave `sources: Some(vec![])` in new test harnesses.
 
 ## Test portability pitfalls (CI runs Linux, macOS and Windows)
 
@@ -613,3 +605,49 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - Native `<select>` in WebKitGTK draws the GTK theme's arrow and box; `global.css` sets `appearance: none` plus our own chevron
   (with `!important` on the background image/position and `padding-right`, because component rules use `background`/`padding`
   shorthands). Give a select the same `height`/`padding`/`line-height` as the button or input it sits next to.
+
+## Terminal output must not live in React state (2026-12-22)
+
+- Hydra's `useAgents` keeps each agent's whole output in state and concatenates on every flush, never trimming: the renderer's
+  memory and render cost grow with the total output. Put output in a `TerminalOutput` (`gui/src/lib/terminalOutput.ts`,
+  capped at 2,000,000 characters) and let the pane subscribe to it; render code asks `useHasOutput` for the only thing it needs.
+  Never add output to state, and do not assume a terminal's text is a growing prefix: track (epoch, position).
+- This was only part of the window's memory growth with busy agents: see the next entry.
+
+## Never stream through `emit` or a `Channel` in Tauri on WebKitGTK (2026-12-22)
+
+- Tauri 2.12 delivers `emit` with `webview.eval(...)` of a new script that contains the payload, and in WebKitGTK that memory is
+  not given back. Measured in the real window with 7 busy fake agents and one terminal open: v0.1.8 reached 3.2 GB after 90 s
+  (483 MB printed); with capped output but still `emit`, 919 MB and rising in a straight line (91 MB printed); pulling, 490-630 MB
+  up and down (417 MB printed). `tauri::ipc::Channel` also uses `eval` for payloads under 8 KB.
+- Judge such a fix over several garbage collections: for the first minute a healthy build grows like a leaking one. `JSC_logGC=1`
+  in the app's environment prints the collections (`v=` is the live heap).
+- Let the page pull: an async command's answer is a `fetch` response of the `ipc:` protocol, no `eval`
+  (`next_events`, `crates/as-gui/src/event_queue.rs`). `emit` is fine only for rare, small things (`confirm-quit`).
+- A bare `connected: true` does not make the bridge re-subscribe when it already is connected: send a disconnected status first.
+
+## xterm's default OSC 8 link handler does nothing in Tauri (2026-12-22)
+
+- Without a `linkHandler`, a click on an OSC 8 hyperlink (as Claude Code prints) calls `confirm()`, which Tauri routes to
+  `plugin:dialog|message`; our capabilities refuse it, so nothing happens. Set `linkHandler` (`terminalLinks.ts`).
+- xterm only links `http(s)` targets unless `allowNonHttpProtocols` is set (needed for `mailto:`); with it every scheme
+  reaches `activate`, so check the scheme there. The visible text can differ from the target: show the target on hover.
+- Never rely on `confirm`/`alert`/`prompt` or `window.open` in the webview, including a library's defaults.
+
+## Errors the window acts on carry a code (2026-12-22)
+
+- Errors the front end must act on need a code, not a text match: `ServerMsg::Response.code` (optional, `RequestError` on the Rust
+  side, `errorCode()` in `gui/src/bridge/protocol.ts`). A daemon older than the window sends none: keep showing the message.
+  `NewAgentDialog` had no error display at all (a refused creation only reached the log); show rejections where the user typed.
+
+## Claude plan limits come from the status line, not from the sign-in (2026-12-22)
+
+- Do not read `.credentials.json` / the Keychain to call Anthropic: Claude Code's `statusLine` command receives `rate_limits` on
+  stdin (only for subscribers, only after the first reply, each window optional, no per-model windows).
+- `--settings <file>` with `statusLine` **replaces** the user's own (highest level wins), so resolve theirs and chain it.
+- An idle session re-runs its status line with **old** figures and a new file time: inside one window take the highest percentage.
+- Windows: a bare `bash` on `PATH` can be WSL (`System32\bash.exe`); name Git's `bash.exe` in full. Write `.sh` files with LF even
+  from a CRLF checkout.
+- An `exec` with a here-document (not a pipe) keeps the user's command in the process that a cancel kills.
+- `ts-rs` warns about `#[serde(other)]` / `#[serde(from)]`: implement `Deserialize` by hand for tolerant enums. A new enum value
+  breaks older clients' decoding, so add an optional field instead.

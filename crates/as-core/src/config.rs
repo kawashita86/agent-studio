@@ -394,7 +394,14 @@ mod tests {
                 .update(&json!({ "maxAgents": 99 }))
                 .unwrap()
                 .max_agents,
-            10
+            30
+        );
+        assert_eq!(
+            store
+                .update(&json!({ "maxAgents": 30 }))
+                .unwrap()
+                .max_agents,
+            30
         );
         assert_eq!(
             store.update(&json!({ "maxAgents": 0 })).unwrap().max_agents,

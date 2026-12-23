@@ -68,7 +68,7 @@ describe('LimitsBar', () => {
   })
 
   it('skips accounts with a problem instead of a window', async () => {
-    renderBar(usageState({ claude: [profile('work', { plan: null, status: 'expired', windows: [], fetchedAt: null })] }))
+    renderBar(usageState({ claude: [profile('work', { plan: null, status: 'unavailable', reason: 'waiting', windows: [], fetchedAt: null })] }))
     await screen.findByText('48.2M')
     expect(screen.queryAllByRole('progressbar')).toHaveLength(0)
   })

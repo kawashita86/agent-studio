@@ -7,8 +7,7 @@
 //! * Prereleases and drafts are ignored, `404` means "no release published yet".
 //! * Offline, timeouts and rate limits are not errors the user must see: the state records them and
 //!   the background check stays silent.
-//! * The HTTP call goes through [`HttpClient`] (the same seam as the usage limits) so tests never
-//!   touch the network.
+//! * The HTTP call goes through [`HttpClient`] so tests never touch the network.
 //! * `AGENT_STUDIO_UPDATE_URL` replaces the API URL (manual checks against a local server).
 
 use std::cmp::Ordering;
@@ -20,8 +19,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::usage::credentials::Secret;
-use crate::usage::limits_client::{HttpClient, HttpRequest};
+use crate::http::{HttpClient, HttpRequest};
 
 pub const RELEASES_URL: &str =
     "https://api.github.com/repos/kawashita86/agent-studio/releases/latest";
@@ -494,8 +492,6 @@ impl UpdateService {
     fn fetch(&self) -> Outcome {
         let request = HttpRequest {
             url: self.opts.url.clone(),
-            // Public API: no credential (an empty bearer is not sent).
-            bearer: Secret::new(""),
             headers: vec![
                 ("Accept".into(), "application/vnd.github+json".into()),
                 (
@@ -544,7 +540,7 @@ impl Release {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::limits_client::{HttpError, HttpResponse};
+    use crate::http::{HttpError, HttpResponse};
     use std::path::PathBuf;
 
     struct Mock(
@@ -802,9 +798,9 @@ mod tests {
         );
         assert!(state.hint.contains("https://dl/linux-x64.AppImage"));
         assert!(state.checked_at_ms.is_some());
-        // The credential-less request carries the GitHub headers and an empty bearer.
+        // The request carries the GitHub headers and no credential.
         let req = mock.1.lock()[0].clone();
-        assert_eq!(req.bearer.expose(), "");
+        assert!(!req.headers.iter().any(|(k, _)| k == "Authorization"));
         assert!(req.headers.iter().any(|(k, _)| k == "User-Agent"));
         assert_eq!(svc.state(), state);
     }

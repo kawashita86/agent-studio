@@ -118,22 +118,27 @@ export function newestFetch(state: UsageState): number {
   return Math.max(state.updatedAt, ...times)
 }
 
-/** Why an account shows no (or only old) limits, `null` when it is fine. */
+/**
+ * Why an account shows no (or only old) limits, `null` when it is fine. The daemon may be another
+ * version than this window: statuses and reasons it does not know fall back to a plain text.
+ */
 export function profileProblem(p: ClaudeProfileLimits): { title: string; hint?: string } | null {
-  switch (p.status) {
-    case 'ok':
-      return null
-    case 'not-signed-in':
-      return { title: 'Not signed in.' }
-    case 'expired':
-      return { title: 'Sign-in expired', hint: 'Start a Claude agent in this profile to refresh the sign-in.' }
-    case 'keychain-denied':
-      return { title: 'Agent Studio could not read this sign-in from the Keychain.' }
-    case 'unavailable':
+  if (p.status === 'ok') return null
+  if (p.status === 'not-signed-in') return { title: 'Not signed in.' }
+  switch (p.reason) {
+    case 'waiting':
+      return { title: 'Shown after a Claude agent’s first reply.' }
+    case 'no-plan-limits':
       return { title: 'No plan limits for this sign-in. Token usage still shows below.' }
-    case 'rate-limited':
-    case 'error':
-      return p.windows.length === 0 ? { title: 'Limits unavailable — will retry shortly.' } : null
+    case 'own-status-line':
+      return {
+        title: 'Not available with your own status line.',
+        hint: 'Agent Studio leaves it in place. On Windows, install Git Bash to have both.'
+      }
+    case 'hooks-disabled':
+      return { title: 'Not available while hooks are disabled.', hint: 'disableAllHooks also turns off the status line.' }
+    default:
+      return p.windows.length === 0 ? { title: 'Limits unavailable.' } : null
   }
 }
 

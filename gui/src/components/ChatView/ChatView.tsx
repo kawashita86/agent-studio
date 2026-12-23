@@ -13,10 +13,12 @@ import claudeIcon from '@/assets/icons/claude.svg'
 import codexIcon from '@/assets/icons/codex.svg'
 import opencodeIcon from '@/assets/icons/opencode.svg'
 import styles from './ChatView.module.css'
+import { useHasOutput } from '../../hooks/useHasOutput'
+import type { TerminalOutput } from '../../lib/terminalOutput'
 
 interface ChatViewProps {
   agent: AgentState | null
-  rawOutput: string
+  output: TerminalOutput
   onSendInput: (input: string, images?: AttachedImage[]) => void
   onSwitchModel?: (model: string) => void
   onTerminalData: (data: string) => void
@@ -49,7 +51,7 @@ interface ChatViewProps {
 
 export function ChatView({
   agent,
-  rawOutput,
+  output,
   onSendInput,
   onSwitchModel,
   onTerminalData,
@@ -76,6 +78,8 @@ export function ChatView({
   chatInputHidden = false,
   onToggleChatInput
 }: ChatViewProps) {
+  const hasOutput = useHasOutput(output)
+
   // Git branch for the current project
   const [gitBranch, setGitBranch] = useState<string | null>(null)
   useEffect(() => {
@@ -162,7 +166,7 @@ export function ChatView({
   const terminalSide = (
     <div className={styles.terminalSide} style={editorOpen ? { flex: `0 0 ${splitRatio * 100}%` } : undefined}>
 
-      {agent.status !== 'running' && rawOutput.length > 0 && (
+      {agent.status !== 'running' && hasOutput && (
         <div
           className={`${styles.statusBanner} ${
             agent.status === 'errored' ? styles.statusBannerError : styles.statusBannerNeutral
@@ -182,7 +186,7 @@ export function ChatView({
       )}
 
       {/* Agent terminal area */}
-      {agent.status !== 'running' && rawOutput.length === 0 ? (
+      {agent.status !== 'running' && !hasOutput ? (
         <div className={styles.idleEmptyState}>
           <div className={styles.idleEmptyContent}>
             {agent.status === 'starting' ? (
@@ -213,7 +217,7 @@ export function ChatView({
             <div className={`${styles.terminalLayer} ${styles.terminalLayerActive}`}>
               <TerminalPane
                 key={agent.id}
-                rawOutput={rawOutput}
+                output={output}
                 onData={onTerminalData}
                 onResize={onTerminalResize}
               />

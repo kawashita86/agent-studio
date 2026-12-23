@@ -454,7 +454,7 @@ pub enum PanelDisplayMode {
     Split,
 }
 
-pub const MAX_CONCURRENT_AGENTS_HARD_LIMIT: usize = 10;
+pub const MAX_CONCURRENT_AGENTS_HARD_LIMIT: usize = 30;
 
 /// Hydra's default for `terminalFontFamily`.
 pub const DEFAULT_TERMINAL_FONT_FAMILY: &str = "\"SF Mono\", \"Menlo\", \"Monaco\", monospace";
