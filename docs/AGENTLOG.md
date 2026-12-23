@@ -679,3 +679,19 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - `renderAnnotation` wrappers are keyed by index: key your own element by id.
 - `SendInput` starts a stopped agent and ends with Enter (which answers an open dialog): check the status before sending text the
   user did not type at the terminal.
+
+## First Windows test of stage 2 (2026-12-23)
+
+- A new first-run dialog of a CLI needs a phrase in `startup::PHRASES`, or the first Enter answers it: Codex's Windows sandbox
+  question took the administrator option, Claude's bypass warning took "No, exit". Read the CLI's source for follow-up questions.
+- Codex's sandbox question and setup are drawn over the composer, after the title: a title does not mean "ready" then, and
+  the setup's clock is output too. Only the replayed screen tells that the setup is over.
+- ConPTY sets the window title to the program's path at once: never take "any title" as a sign of life.
+- Steps timed from the spawn collapse when a gate holds them: measure the gap after `/rename` from its write.
+- The terminal's own replies and mouse reports are full of digits: they are not the user's answer to a dialog.
+- A new xterm replays saved output and answers the old queries in it again (as typed text for the program). `TerminalOutput`
+  remembers what was answered; the first replay of a fresh process must answer (OpenCode shows nothing before it got replies).
+- OpenCode 2.x: no `--model`, plugins only as folders, new event names, a shared service unless `--standalone`. Its first run can
+  take a minute, and 1.19.6 ignores an Enter 0.5 s after its title.
+- An app opened by the Windows Installer inherits Redirection Trust: error 448 on user-made junctions, in all children.
+- Two Codex agents started at once in a brand-new `CODEX_HOME` can fail on its background server; start them apart in tests.

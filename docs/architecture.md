@@ -107,9 +107,13 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     user's own value when that is a JSON object, else left alone). The plugin writes
     `opencode-status/<agentId>.json` (state, text, finished turns, a per-spawn token), read at every poll. A CLI with
     another plugin API never writes and the silence rule applies.
+    2.x (`agents::opencode_version`: `--version`, cached until the program file changes) loads plugins only from a folder
+    (`opencode-status/agent-studio-v2/`), has no `--model` (the model goes into the same variable) and is started with
+    `--standalone`: its shared background service would not see the agent's environment.
   **Usage limit (`agents::usage_limit`, display only)**: `usageLimit { resetsAt, continuesByItself }`. Claude and
   Codex: read from the replayed visible screen (only when the output changed; Claude: the bottom rows, Codex: the last
-  `■` notice until something follows it or a turn runs). OpenCode: a `retry` status about a usage or rate limit.
+  `■` notice until something follows it or a turn runs). OpenCode: a `retry` status about a usage or rate limit
+  (2.x: a turn that failed on one).
   Nothing is ever typed into the agent.
   **Notifications**: an agent entering needs-you raises "Needs you" / `<name> needs permission: Run: ls`; the 5 s
   silence notification (`AgentWaiting`) is suppressed for agents that report (Claude matched in the registry, Codex,
@@ -376,11 +380,23 @@ the agent CLIs would (`rmcp` client: stdio servers are started with the configur
 with the configured headers), and runs `claude mcp list` per Claude profile. It never starts a server the user has not accepted
 (Claude project servers pending or rejected, Codex/OpenCode project stdio servers) unless "Test" is pressed on that server.
 
-## Startup dialogs of Claude
+## Startup dialogs and first prompts
 
-`agents::startup::TrustGate` holds the automatic startup input (`/rename`, the first prompt) while one of Claude's first-run dialogs is on
-the agent's output: folder trust, project MCP server approval, custom API key. They are matched by tolerant phrases
-(`DIALOG_PHRASES`, ANSI stripped, non-alphanumerics removed); answering = Enter or a digit typed by the user.
+`agents::startup` holds the automatic startup input (`/rename`, the first prompt) and Chat messages while a CLI cannot take them:
+
+* **Dialogs** (`TrustGate`, Claude and Codex): folder trust, project MCP server approval, custom API key, Claude's bypass-mode
+  warning, Codex's Windows sandbox question and the one after a failed setup. They are matched by tolerant phrases in the output;
+  each kind needs its own answer (Enter or a digit typed by the user), then new output and a settle time. Meanwhile the agent
+  reports "needs you". Unanswered for 5 minutes, the held input is dropped and logged.
+* **Sandbox setup** (Codex on Windows) needs no answer. Its clock keeps drawing, so the screen is replayed once a second and the
+  setup is over when its text is gone (limit 15 minutes).
+* **Ready**: Claude after its first output; Codex and OpenCode 1.5 s after they set their own window title (`TitleGate`; the program
+  path that ConPTY sets as a title does not count), or without a title 20 s after they drew something, at most 2 minutes.
+* The input after `/rename` keeps 1.5 s distance from it. Once startup is over the gate is closed for good.
+
+**Windows Installer**: an app opened by the MSI inherits the Redirection Trust policy, and so do the daemon and agents: junctions made
+by a normal user fail with error 448. `as_gui::redirection_trust` reopens the app once through Explorer (marker file in the data
+folder against a loop); preflight tells a blocked CLI from a missing one.
 
 ## Crates
 
