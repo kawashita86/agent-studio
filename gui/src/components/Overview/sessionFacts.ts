@@ -40,7 +40,7 @@ export function quietText(session: OverviewSession, now: number): string | null 
   return `quiet for ${formatDuration(Math.max(quiet, session.quietForMs), { compact: true })}`
 }
 
-/** `At limit · continues at 3:45 pm`, or null when no usage limit stops the session. */
+/** `At limit · continues 3:45 pm`, or null when no usage limit stops the session. */
 export function limitText(session: OverviewSession, now: number): string | null {
   const limit = session.usageLimit
   if (!limit) return null
@@ -50,7 +50,7 @@ export function limitText(session: OverviewSession, now: number): string | null 
   // A reset more than a day away needs its date.
   const when =
     limit.resetsAt - now < 24 * 60 * 60 * 1000 ? time : `${at.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`
-  return `At limit · ${limit.continuesByItself ? 'continues at' : 'resets'} ${when}`
+  return `At limit · ${limit.continuesByItself ? 'continues' : 'resets'} ${when}`
 }
 
 export function folderOf(session: OverviewSession): string {

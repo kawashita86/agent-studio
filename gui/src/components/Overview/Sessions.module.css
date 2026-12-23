@@ -110,6 +110,12 @@
   white-space: nowrap;
 }
 
+/* The limit goes under the pill when both do not fit: its time must stay readable. */
+.withLimit {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
 /* The status dot before the agent name: 7px, centred on the row. */
 .statusDot {
   display: block;

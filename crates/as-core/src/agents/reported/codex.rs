@@ -1,245 +1,188 @@
-//! Codex's own status. It is started with [`config_args`], so its terminal title reads `Ready`,
-//! `⠋ Working` or `[ ! ] Action Required`, and an OSC 9 notification says what it asks.
-//! Measured with Codex 0.130.0 and 0.179.0. An unknown title means "not reported".
+//! Codex's own status, from the terminal title it sets by default: a spinner in front while it
+//! works (`⠋ project`), `[ ! ] Action Required | project` while it asks, the plain title when it is
+//! done. Measured with Codex 0.130.0 and 0.179.0.
+//!
+//! Codex gets no settings for this: any `-c` override makes current versions leave their shared
+//! background server and warn about it, and the user's own title and notification settings stay.
+//! A title without a spinner (their choice) means "not reported".
 
 use super::ReportedStatus;
-use super::osc::{Osc, OscParser};
+use super::osc::TitleParser;
 use crate::overview::waiting_text::one_line;
 use crate::overview::{OverviewStatus, WaitingReason};
-
-/// `-c` overrides of an interactive Codex (nothing is written to the user's files). TOML single
-/// quotes: the arguments also pass through a login shell and, on Windows, `cmd.exe` shims.
-pub fn config_args() -> impl Iterator<Item = String> {
-    [
-        "tui.terminal_title=['spinner','status']",
-        "tui.notifications=['approval-requested','plan-mode-prompt','async-question']",
-        "tui.notification_method='osc9'",
-        "tui.notification_condition='always'",
-    ]
-    .into_iter()
-    .flat_map(|v| ["-c".to_string(), v.to_string()])
-}
 
 /// What one chunk of output changed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CodexChange {
     /// The reported status is another one now (not the blinking title).
     pub status: bool,
-    /// A turn ended: Codex was working or asking and is `Ready` again.
+    /// A turn ended: Codex was working or asking and is done.
     pub turn_finished: bool,
 }
 
-/// Follows the title and notifications of one Codex process.
+/// Follows the title of one Codex process.
 #[derive(Debug, Default)]
 pub struct CodexTitle {
-    parser: OscParser,
-    status: Option<ReportedStatus>,
-    /// Text of the last notification, until the prompt it announced is over.
-    notice: Option<String>,
+    parser: TitleParser,
+    status: Option<OverviewStatus>,
+    /// Only a title that has shown a spinner says anything by not showing it.
+    spins: bool,
+    /// Something was submitted. The spinner also turns while Codex starts, which is no turn.
+    submitted: bool,
     in_turn: bool,
 }
 
-enum Title {
-    Ready,
-    /// Starting the CLI up: working, but not a turn.
-    Starting,
-    Working,
-    ActionRequired,
-    Unknown,
-}
-
-fn read_title(title: &str) -> Title {
-    let spinner = |c: char| ('\u{2800}'..='\u{28ff}').contains(&c);
-    let title = title.trim();
-    let text = title.trim_start_matches(spinner).trim();
-    if text.starts_with('[') && text.ends_with("Action Required") {
-        return Title::ActionRequired;
-    }
-    match text {
-        "Ready" => Title::Ready,
-        "Starting" => Title::Starting,
-        "Working" | "Thinking" => Title::Working,
-        _ if title.starts_with(spinner) => Title::Working,
-        _ => Title::Unknown,
-    }
-}
-
-/// Reason and one-line text of a prompt, from the notification that announced it.
-fn prompt_of(notice: Option<&str>) -> (WaitingReason, Option<String>) {
-    let Some(notice) = notice else {
-        return (WaitingReason::Other, None);
-    };
-    let (reason, text) = if let Some(cmd) = notice.strip_prefix("Approval requested: ") {
-        (WaitingReason::Permission, format!("Run: {cmd}"))
-    } else if let Some(file) = notice.strip_prefix("Codex wants to edit ") {
-        (WaitingReason::Permission, format!("Edit {file}"))
-    } else if notice.starts_with("Approval requested") {
-        (WaitingReason::Permission, notice.to_string())
-    } else if let Some(q) = notice
-        .strip_prefix("Question: ")
-        .or_else(|| notice.strip_prefix("Plan mode prompt: "))
-    {
-        (WaitingReason::Question, q.to_string())
-    } else {
-        (WaitingReason::Other, notice.to_string())
-    };
-    (reason, one_line(&text))
-}
-
 impl CodexTitle {
-    pub fn status(&self) -> Option<&ReportedStatus> {
-        self.status.as_ref()
+    pub fn status(&self) -> Option<OverviewStatus> {
+        self.status
+    }
+
+    /// The user or the app sent `data` to the agent.
+    pub fn on_user_input(&mut self, data: &[u8]) {
+        self.submitted |= data.contains(&b'\r');
     }
 
     pub fn feed(&mut self, data: &[u8]) -> CodexChange {
-        let mut found = Vec::new();
-        self.parser.feed(data, &mut |o| found.push(o));
+        let mut titles = Vec::new();
+        self.parser.feed(data, &mut |t| titles.push(t));
         let mut change = CodexChange::default();
-        for osc in found {
-            let before = self.status.clone();
-            match osc {
-                Osc::Notification(text) => {
-                    self.notice = Some(text);
-                    // A second prompt while the title already asks.
-                    if self.asking() {
-                        self.status = Some(self.needs_you());
-                    }
-                }
-                Osc::Title(title) => change.turn_finished |= self.on_title(&title),
-            }
+        for title in titles {
+            let before = self.status;
+            change.turn_finished |= self.on_title(&title);
             change.status |= before != self.status;
         }
         change
     }
 
-    fn asking(&self) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|s| s.status == OverviewStatus::NeedsYou)
-    }
-
-    fn needs_you(&self) -> ReportedStatus {
-        let (reason, text) = prompt_of(self.notice.as_deref());
-        ReportedStatus {
-            status: OverviewStatus::NeedsYou,
-            waiting_reason: Some(reason),
-            waiting_text: text,
-        }
-    }
-
     /// Returns whether a turn ended with this title.
     fn on_title(&mut self, title: &str) -> bool {
-        let title = read_title(title);
-        // The prompt is over: its text must not describe a later one.
-        if self.asking() && !matches!(title, Title::ActionRequired) {
-            self.notice = None;
+        let title = title.trim_start();
+        if title.starts_with(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) {
+            self.spins = true;
+            self.in_turn |= self.submitted;
+            self.status = Some(OverviewStatus::Working);
+        } else if title.starts_with("[ ") && title.contains(" ] Action Required") {
+            self.in_turn = true;
+            self.status = Some(OverviewStatus::NeedsYou);
+        } else {
+            self.status = self.spins.then_some(OverviewStatus::Idle);
+            return std::mem::take(&mut self.in_turn);
         }
-        let mut finished = false;
-        self.status = match title {
-            Title::Ready => {
-                finished = std::mem::take(&mut self.in_turn);
-                self.notice = None;
-                Some(ReportedStatus::plain(OverviewStatus::Idle))
-            }
-            Title::Starting => Some(ReportedStatus::plain(OverviewStatus::Working)),
-            Title::Working => {
-                self.in_turn = true;
-                Some(ReportedStatus::plain(OverviewStatus::Working))
-            }
-            Title::ActionRequired => {
-                self.in_turn = true;
-                Some(self.needs_you())
-            }
-            Title::Unknown => None,
-        };
-        finished
+        false
+    }
+}
+
+/// What the prompt on the screen asks (`rows`: the visible screen).
+pub fn prompt_on_screen(rows: &[String]) -> ReportedStatus {
+    let asked = rows
+        .iter()
+        .rposition(|r| r.trim_start().starts_with("Would you like to "));
+    let (reason, text) = match asked {
+        None => (WaitingReason::Other, None),
+        Some(at) => {
+            let below = &rows[at + 1..];
+            let command = below.iter().position(|r| r.trim_start().starts_with("$ "));
+            let text = match command {
+                // A long command wraps over rows, up to the blank row above the options.
+                Some(start) => {
+                    let lines: Vec<&str> = below[start..]
+                        .iter()
+                        .map(|r| r.trim())
+                        .take_while(|r| !r.is_empty() && !r.starts_with('›'))
+                        .collect();
+                    format!("Run: {}", lines.join(" ").trim_start_matches("$ "))
+                }
+                None => rows[at].trim().to_string(),
+            };
+            (WaitingReason::Permission, one_line(&text))
+        }
+    };
+    ReportedStatus {
+        status: OverviewStatus::NeedsYou,
+        waiting_reason: Some(reason),
+        waiting_text: text,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use OverviewStatus::{Idle, NeedsYou, Working};
 
     fn title(t: &str) -> Vec<u8> {
         format!("\x1b]0;{t}\x07").into_bytes()
     }
 
-    fn status(c: &CodexTitle) -> Option<(OverviewStatus, Option<WaitingReason>, Option<&str>)> {
-        c.status()
-            .map(|s| (s.status, s.waiting_reason, s.waiting_text.as_deref()))
-    }
-
-    /// The bytes Codex 0.179.0 wrote for one approved turn.
+    /// The titles Codex 0.179.0 set for one approved turn (0.130.0 has no session name in them).
     #[test]
     fn a_turn_with_an_approval() {
-        use OverviewStatus::{Idle, NeedsYou, Working};
         let mut c = CodexTitle::default();
-        assert!(!c.feed(&title("Ready")).turn_finished);
-        c.feed(&title("⠋ Starting"));
-        assert_eq!(status(&c), Some((Working, None, None)));
-        // Start-up is not a turn.
-        assert!(!c.feed(&title("Ready")).turn_finished);
-        assert_eq!(status(&c), Some((Idle, None, None)));
+        c.feed(&title("gproj"));
+        assert_eq!(c.status(), None, "not known to use a spinner yet");
+        c.feed(&title("⠋ gproj"));
+        assert_eq!(c.status(), Some(Working));
+        // Starting up is not a turn.
+        assert!(!c.feed(&title("gproj")).turn_finished);
+        assert_eq!(c.status(), Some(Idle));
 
-        c.feed(&title("⠙ Working"));
-        c.feed(b"\x1b]9;Approval requested: touch /etc/zz\x07");
-        assert_eq!(status(&c), Some((Working, None, None)));
-        assert!(c.feed(&title("[ . ] Action Required")).status);
-        let asked = Some((
-            NeedsYou,
-            Some(WaitingReason::Permission),
-            Some("Run: touch /etc/zz"),
-        ));
-        assert_eq!(status(&c), asked);
+        c.on_user_input(b"\x1b[200~do it\x1b[201~");
+        c.on_user_input(b"\r");
+        assert!(c.feed(&title("⠙ gproj")).status);
+        assert_eq!(c.feed(&title("⠹ do it | gproj")), CodexChange::default());
+        assert!(
+            c.feed(&title("[ ! ] Action Required | do it | gproj"))
+                .status
+        );
+        assert_eq!(c.status(), Some(NeedsYou));
         // The blinking title changes nothing.
         assert_eq!(
-            c.feed(&title("[ ! ] Action Required")),
+            c.feed(&title("[ . ] Action Required | do it | gproj")),
             CodexChange::default()
         );
-        assert!(!c.feed(&title("⠋ Working")).turn_finished);
-        // A later prompt without a notification has no stale text.
-        c.feed(&title("[ . ] Action Required"));
-        assert_eq!(
-            status(&c),
-            Some((NeedsYou, Some(WaitingReason::Other), None))
-        );
-        c.feed(&title("⠋ Thinking"));
-        let end = c.feed(&title("Ready"));
+        assert!(!c.feed(&title("⠋ do it | gproj")).turn_finished);
+        let end = c.feed(&title("do it | gproj"));
         assert!(end.turn_finished && end.status);
-        assert!(!c.feed(&title("Ready")).turn_finished);
+        assert_eq!(c.status(), Some(Idle));
+        assert!(!c.feed(&title("do it | gproj")).turn_finished);
     }
 
     #[test]
-    fn notification_texts() {
-        use WaitingReason::{Other, Permission, Question};
-        for (notice, reason, text) in [
-            ("Codex wants to edit a.rs", Permission, "Edit a.rs"),
-            (
-                "Approval requested by github",
-                Permission,
-                "Approval requested by github",
-            ),
-            ("Question: Which colour?", Question, "Which colour?"),
-            ("Plan mode prompt: Scope", Question, "Scope"),
-            ("something\u{1}new", Other, "something new"),
-        ] {
-            assert_eq!(
-                prompt_of(Some(notice)),
-                (reason, Some(text.to_string())),
-                "{notice}"
-            );
-        }
-        let long = format!("Question: {}", "a".repeat(900));
-        assert_eq!(prompt_of(Some(&long)).1.unwrap().chars().count(), 200);
-    }
-
-    #[test]
-    fn unknown_titles_are_not_reported() {
+    fn a_title_without_a_spinner_is_not_reported() {
         let mut c = CodexTitle::default();
-        c.feed(&title("Ready"));
+        c.on_user_input(b"\r");
+        c.feed(&title("my-project"));
+        c.feed(&title("[draft] Action Required notes"));
+        assert_eq!(c.status(), None);
+        c.feed(&title("[ ! ] Action Required | x"));
+        assert_eq!(c.status(), Some(NeedsYou));
         c.feed(&title("my-project"));
         assert_eq!(c.status(), None);
-        c.feed(&title("⠋ Compacting"));
-        assert_eq!(status(&c), Some((OverviewStatus::Working, None, None)));
+    }
+
+    fn asked(screen: &str) -> (Option<WaitingReason>, Option<String>) {
+        let rows: Vec<String> = screen.lines().map(str::to_string).collect();
+        let s = prompt_on_screen(&rows);
+        (s.waiting_reason, s.waiting_text)
+    }
+
+    #[test]
+    fn reads_the_command_from_the_approval_on_the_screen() {
+        let screen = "› APPROVE please\n\n  Would you like to run the following command?\n\n  Environment: local\n\n  \
+            Reason: May I touch /etc/zz?\n\n  $ touch /etc/zz &&\n    ls\n\n› 1. Yes, proceed (y)\n  3. No (esc)";
+        assert_eq!(
+            asked(screen),
+            (
+                Some(WaitingReason::Permission),
+                Some("Run: touch /etc/zz && ls".into())
+            )
+        );
+        assert_eq!(
+            asked("  Would you like to make the following edits?\n\n› 1. Yes"),
+            (
+                Some(WaitingReason::Permission),
+                Some("Would you like to make the following edits?".into())
+            )
+        );
+        assert_eq!(asked("Pick a colour"), (Some(WaitingReason::Other), None));
     }
 }

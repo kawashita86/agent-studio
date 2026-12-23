@@ -100,10 +100,9 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   mid-dialog can render differently from the user's terminal.
   **Reported status (`agents::reported`)**: Codex and OpenCode tell their status themselves; the session carries
   `statusReported` (also true for a Claude registry match; absent without a running process or from an older daemon).
-  * *Codex* is started with `-c` overrides (terminal title = spinner + status, OSC 9 notifications for approval, plan
-    prompt and question; nothing is written to the user's files). The manager reads OSC 0/2/9 from the PTY output:
-    `Ready` idle, `Starting`/`Working`/`Thinking`/spinner working, `[ ! ] Action Required` needs-you with reason and text
-    of the last OSC 9. A changed status kicks a poll; the blinking title does not. Unknown or no title: silence rule.
+  * *Codex*: its default terminal title, read from the PTY output: a spinner in front = working, `[ ! ] Action Required` =
+    needs-you (the command it asks about is read from the replayed screen), neither = idle. No setting is passed. A
+    changed status kicks a poll; the blinking title does not. A title that never showed a spinner: silence rule.
   * *OpenCode* gets the plugin `opencode-status/agent-studio.js` through `OPENCODE_CONFIG_CONTENT` (appended to the
     user's own value when that is a JSON object, else left alone). The plugin writes
     `opencode-status/<agentId>.json` (state, text, finished turns, a per-spawn token), read at every poll. A CLI with

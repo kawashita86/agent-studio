@@ -130,7 +130,7 @@ export function StatusPill({ session, now, withWord }: { session: OverviewSessio
     text = formatDuration(now - session.statusSince, { compact: true })
   }
   return (
-    <span className={styles.statusCell}>
+    <span className={`${styles.statusCell} ${limit ? styles.withLimit : ''}`.trim()}>
       <span className={`${styles.pill} ${styles[`pill_${tone}`]}`}>{word ? `${word} ${text}` : text}</span>
       {ago && (
         <span className={`${styles.duration} ${styles.endedAgo}`} title={formatClock(endedAt, now)}>

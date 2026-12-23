@@ -215,7 +215,7 @@ describe('a usage limit in the rows', () => {
       s('b', 'idle', at(NOW + 3_600_000, false)),
       s('c', 'idle', at(null, false))
     ])
-    expect(screen.getByText(/^At limit · continues at /)).toBeTruthy()
+    expect(screen.getByText(/^At limit · continues /)).toBeTruthy()
     expect(screen.getByText(/^At limit · resets /)).toBeTruthy()
     expect(screen.getByText('At usage limit')).toBeTruthy()
   })

@@ -974,11 +974,11 @@ async fn codex_and_opencode_say_needs_you_and_finished_like_claude() {
         let report = |state: &str, turns: u32| {
             if provider == ProviderId::Codex {
                 let bytes = match state {
-                    "working" => "\x1b]0;\u{280b} Working\x07",
+                    "working" => "\x1b]0;\u{280b} proj\x07",
                     "needs-you" => {
-                        "\x1b]9;Approval requested: ls\x07\x1b]0;[ . ] Action Required\x07"
+                        "\x1b]0;[ . ] Action Required | proj\x07\r\nWould you like to run the following command?\r\n\r\n  $ ls\r\n\r\n"
                     }
-                    _ => "\x1b]0;Ready\x07",
+                    _ => "\x1b]0;proj\x07",
                 };
                 pty.emit_data(bytes.as_bytes());
             } else {

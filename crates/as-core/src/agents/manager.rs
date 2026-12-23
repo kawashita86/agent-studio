@@ -38,11 +38,11 @@ use super::model_detect::{detect_latest_model_from_terminal_output, strip_ansi};
 use super::output::{AltScreenFilter, OutputBuffer};
 use super::providers::{PreflightResult, get_provider};
 use super::pty::{NativePtyBackend, PtyBackend, PtyControl, PtySpawnRequest};
-use super::reported::LiveReport;
-use super::reported::codex::CodexTitle;
+use super::reported::codex::{self, CodexTitle};
 use super::reported::opencode::{OpencodeStatus, Report, StatusFile};
+use super::reported::{LiveReport, ReportedStatus};
 use super::shell::{ShellConfig, SpawnSpec, wrap_with_shell_current};
-use super::startup::{GateState, StartupOptions, TrustGate};
+use super::startup::{GateState, StartupOptions, TitleGate, TrustGate};
 use super::submit::{self, PasteMode};
 use super::usage_limit::{self, ScreenLimit};
 use crate::overview::permission_prompt::{
@@ -106,7 +106,7 @@ pub enum AgentEvent {
     Waiting {
         agent_id: String,
     },
-    /// What a Codex agent says about itself changed (title or notification).
+    /// What a Codex agent says about itself changed (its title).
     Reported {
         agent_id: String,
     },
@@ -325,10 +325,12 @@ struct Run {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     control: Box<dyn PtyControl>,
     alt_filter: AltScreenFilter,
-    /// Claude only: holds the startup input while the trust dialog is up.
+    /// Claude and Codex: holds the startup input while the trust dialog is up.
     gate: Option<TrustGate>,
+    /// OpenCode: holds the startup input until its window is up.
+    title_gate: Option<TitleGate>,
     reporter: Reporter,
-    limit: LimitCache,
+    screen: ScreenCache,
     paste_mode: PasteMode,
 }
 
@@ -340,11 +342,13 @@ enum Reporter {
     Opencode(StatusFile, Option<Report>),
 }
 
-/// The usage-limit notice of the screen, keyed like the permission prompt cache.
+/// What was read from the screen (usage-limit notice, Codex's question), keyed like the permission prompt cache.
 #[derive(Default)]
-struct LimitCache {
+struct ScreenCache {
     key: Option<(u64, u16, u16)>,
     found: Option<(ScreenLimit, UsageLimit)>,
+    /// Codex: what it asks, while it asks.
+    prompt: Option<ReportedStatus>,
 }
 
 struct Managed {
@@ -480,8 +484,16 @@ fn now_iso() -> String {
 
 /// Tell the startup gate of `m`'s process that the user sent it `data`.
 fn note_user_input(m: &mut Managed, data: &[u8]) {
-    if let Some(gate) = m.run.as_mut().and_then(|r| r.gate.as_mut()) {
+    let Some(run) = m.run.as_mut() else { return };
+    let at_dialog = run.gate.as_ref().is_some_and(TrustGate::holding);
+    if let Some(gate) = run.gate.as_mut() {
         gate.on_user_input(data);
+    }
+    // Answering the folder question starts no turn.
+    if let Reporter::Codex(title) = &mut run.reporter
+        && !at_dialog
+    {
+        title.on_user_input(data);
     }
 }
 
@@ -585,10 +597,13 @@ impl Shared {
             let was_holding = gate.holding();
             gate.on_output(data, now_ms());
             if gate.holding() != was_holding {
-                tracing::info!(agent = %id, holding = gate.holding(), "Claude trust prompt state changed");
+                tracing::info!(agent = %id, holding = gate.holding(), "trust prompt state changed");
             }
         }
         run.paste_mode.feed(data);
+        if let Some(gate) = run.title_gate.as_mut() {
+            gate.on_output(data, now_ms());
+        }
         if let Reporter::Codex(title) = &mut run.reporter {
             let change = title.feed(data);
             if change.status {
@@ -779,9 +794,11 @@ impl Shared {
             writer: writer.clone(),
             control: process.control,
             alt_filter: AltScreenFilter::default(),
-            gate: (m.state.provider == ProviderId::Claude).then(|| TrustGate::new(now_ms())),
+            gate: (m.state.provider != ProviderId::Opencode).then(|| TrustGate::new(now_ms())),
+            title_gate: (m.state.provider == ProviderId::Opencode)
+                .then(|| TitleGate::new(now_ms())),
             reporter,
-            limit: LimitCache::default(),
+            screen: ScreenCache::default(),
             paste_mode: PasteMode::default(),
         });
         m.stop_requested = false;
@@ -926,10 +943,11 @@ impl Shared {
                     .filter(|r| r.run_id == run_id);
                 match run {
                     None => return GateOutcome::Gone,
-                    Some(run) => run
-                        .gate
-                        .as_ref()
-                        .map_or(GateState::Proceed, |g| g.poll(now_ms(), &self.startup)),
+                    Some(run) => match (&run.gate, &run.title_gate) {
+                        (Some(gate), _) => gate.poll(now_ms(), &self.startup),
+                        (None, Some(gate)) => gate.poll(now_ms(), &self.startup),
+                        (None, None) => GateState::Proceed,
+                    },
                 }
             };
             match state {
@@ -1077,7 +1095,13 @@ impl Shared {
                 let mut inner = shared.inner.lock();
                 if let Some(i) = inner.idx(&id) {
                     let m = &mut inner.agents[i];
-                    paste_mode = m.run.as_ref().is_some_and(|r| r.paste_mode.on());
+                    if let Some(run) = m.run.as_mut() {
+                        paste_mode = run.paste_mode.on();
+                        // Also the first prompt, which is not user input.
+                        if let Reporter::Codex(title) = &mut run.reporter {
+                            title.on_user_input(b"\r");
+                        }
+                    }
                     if !hint.is_empty() && m.state.session_id.is_none() {
                         m.latest_user_prompt =
                             Some(hint.chars().take(SESSION_HINT_MAX_LENGTH).collect());
@@ -1599,7 +1623,7 @@ impl AgentManager {
     /// or Codex agent: blocking.
     pub fn live_report(&self, id: &str) -> LiveReport {
         enum Source {
-            Screen(ProviderId, (u64, u16, u16), Vec<u8>),
+            Screen(ProviderId, (u64, u16, u16), Vec<u8>, bool),
             File(u64, StatusFile),
             Done,
         }
@@ -1616,46 +1640,53 @@ impl AgentManager {
                 return report;
             };
             if let Reporter::Codex(title) = &run.reporter {
-                report.status = title.status().cloned();
+                report.status = title.status().map(ReportedStatus::plain);
             }
-            let working = report
-                .status
-                .as_ref()
-                .is_some_and(|s| s.status == OverviewStatus::Working);
+            let is = |s: OverviewStatus| report.status.as_ref().is_some_and(|r| r.status == s);
+            let (working, asking) = (is(OverviewStatus::Working), is(OverviewStatus::NeedsYou));
             match &run.reporter {
                 Reporter::Opencode(file, _) => Source::File(run.run_id, file.clone()),
                 // A new turn is running: an older notice on the screen is over.
                 _ if working && provider == ProviderId::Codex => {
-                    run.limit = LimitCache::default();
+                    run.screen = ScreenCache::default();
                     Source::Done
                 }
                 _ if provider == ProviderId::Opencode => Source::Done,
-                _ if run.limit.key == Some(key) => {
-                    report.usage_limit = run.limit.found.as_ref().map(|(_, l)| *l);
+                _ if run.screen.key == Some(key) && asking == run.screen.prompt.is_some() => {
+                    report.usage_limit = run.screen.found.as_ref().map(|(_, l)| *l);
+                    if asking {
+                        report.status = run.screen.prompt.clone();
+                    }
                     Source::Done
                 }
-                _ => Source::Screen(provider, key, m.output.tail_vec(RENDER_TAIL_BYTES)),
+                _ => Source::Screen(provider, key, m.output.tail_vec(RENDER_TAIL_BYTES), asking),
             }
         };
         match source {
             Source::Done => {}
-            Source::Screen(provider, key, tail) => {
+            Source::Screen(provider, key, tail, asking) => {
                 // The replay runs without the lock.
-                let found = usage_limit::detect(provider, &render_rows(&tail, key.1, key.2));
+                let rows = render_rows(&tail, key.1, key.2);
+                let found = usage_limit::detect(provider, &rows);
+                let prompt = asking.then(|| codex::prompt_on_screen(&rows));
+                if asking {
+                    report.status = prompt.clone();
+                }
                 let mut inner = self.shared.inner.lock();
                 if let Some(idx) = inner.idx(id)
                     && let Some(run) = inner.agents[idx].run.as_mut()
                 {
-                    let previous = run.limit.found.as_ref().map(|(s, l)| (s, l));
+                    let previous = run.screen.found.as_ref().map(|(s, l)| (s, l));
                     let found = found.map(|f| {
                         let limit =
                             usage_limit::to_usage_limit(&f, previous, &chrono::Local::now());
                         (f, limit)
                     });
                     report.usage_limit = found.as_ref().map(|(_, l)| *l);
-                    run.limit = LimitCache {
+                    run.screen = ScreenCache {
                         key: Some(key),
                         found,
+                        prompt,
                     };
                 }
             }
@@ -2097,6 +2128,8 @@ mod tests {
             trust_timeout: Duration::from_secs(30),
             poll: Duration::from_millis(10),
             no_output_grace: Duration::from_millis(50),
+            title_settle: Duration::from_millis(50),
+            title_timeout: Duration::from_millis(500),
         }
     }
 
@@ -2187,7 +2220,7 @@ mod tests {
             .await
             .unwrap();
         let pty = backend.ptys()[0].clone();
-        pty.emit_data(b"\x1b[?2004h\x1b]0;Ready\x07");
+        pty.emit_data("\x1b[?2004h\x1b]0;\u{280b} proj\x07".as_bytes());
         wait_for("ready", || manager.has_reported_status(&agent.id)).await;
         assert!(manager.send_input(&agent.id, "one\ntwo"));
         let expected = if cfg!(windows) {
@@ -2196,6 +2229,42 @@ mod tests {
             "\x1b[200~one\ntwo\x1b[201~\r"
         };
         wait_for("submitted", || pty.written() == expected).await;
+    }
+
+    #[tokio::test]
+    async fn the_first_prompt_does_not_answer_codexs_folder_question() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        let agent = manager
+            .create(CreateAgentPayload {
+                provider: ProviderId::Codex,
+                initial_prompt: "do it".into(),
+                ..payload()
+            })
+            .await
+            .unwrap();
+        let pty = backend.ptys()[0].clone();
+        pty.emit_data(b"Trust this folder? Codex can read, edit, and run files here");
+        tokio::time::sleep(INITIAL_PROMPT_DELAY + Duration::from_millis(300)).await;
+        assert_eq!(pty.written(), "");
+        manager.send_raw_input(&agent.id, b"\r");
+        pty.emit_data(
+            b"\x1b[2J>_ OpenAI Codex (v0.179.0) Ask Codex to do anything ? for shortcuts",
+        );
+        let mut events = manager.subscribe();
+        // The spinner of the start-up, then the one of the turn.
+        pty.emit_data("\x1b]0;\u{280b} proj\x07\x1b]0;proj\x07".as_bytes());
+        wait_for("prompt", || pty.written() == "\rdo it\r").await;
+        let finished = |events: &mut _| {
+            drain(events)
+                .iter()
+                .filter(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+                .count()
+        };
+        assert_eq!(finished(&mut events), 0);
+        pty.emit_data("\x1b]0;\u{280b} proj\x07\x1b]0;proj\x07\x1b]0;done\x07".as_bytes());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(finished(&mut events), 1);
     }
 
     #[tokio::test]
@@ -2212,17 +2281,22 @@ mod tests {
             .unwrap();
         assert!(!manager.has_reported_status(&agent.id));
         let pty = backend.ptys()[0].clone();
-        pty.emit_data(b"\x1b]0;Ready\x07");
+        pty.emit_data("\x1b]0;\u{280b} proj\x07\x1b]0;proj\x07".as_bytes());
         wait_for("ready", || manager.has_reported_status(&agent.id)).await;
-        pty.emit_data("\x1b]0;\u{280b} Working\x07".as_bytes());
-        pty.emit_data(b"\x1b]9;Approval requested: ls\x07\x1b]0;[ ! ] Action Required\x07");
+        manager.send_raw_input(&agent.id, b"go\r");
+        pty.emit_data("\x1b]0;\u{280b} proj\x07".as_bytes());
+        pty.emit_data(b"\r\nWould you like to run the following command?\r\n\r\n  $ ls\r\n\r\n");
+        pty.emit_data(b"\x1b]0;[ ! ] Action Required | proj\x07");
         let status = || manager.live_report(&agent.id).status;
         wait_for("needs you", || {
             status().is_some_and(|s| s.status == OverviewStatus::NeedsYou)
         })
         .await;
-        assert_eq!(status().unwrap().waiting_text.as_deref(), Some("Run: ls"));
-        pty.emit_data(b"\x1b]0;Ready\x07");
+        // Read from the screen, then from the cache.
+        for _ in 0..2 {
+            assert_eq!(status().unwrap().waiting_text.as_deref(), Some("Run: ls"));
+        }
+        pty.emit_data(b"\x1b]0;proj\x07");
         wait_for("idle", || {
             status().is_some_and(|s| s.status == OverviewStatus::Idle)
         })
@@ -2251,14 +2325,14 @@ mod tests {
         let limit = || manager.live_report(&agent.id).usage_limit;
         assert_eq!(limit(), None);
         pty.emit_data(
-            "\x1b]0;Ready\x07\u{25a0} You\u{2019}ve hit your usage limit. Or try again at 3:15\r\nAM.\r\n\r\n"
+            "\x1b]0;proj\x07\u{25a0} You\u{2019}ve hit your usage limit. Or try again at 3:15\r\nAM.\r\n\r\n"
                 .as_bytes(),
         );
         wait_for("limit", || limit().is_some()).await;
         let first = limit().unwrap();
         assert!(first.resets_at.is_some() && !first.continues_by_itself);
         assert_eq!(limit(), Some(first));
-        pty.emit_data("\x1b]0;\u{280b} Working\x07".as_bytes());
+        pty.emit_data("\x1b]0;\u{280b} proj\x07".as_bytes());
         wait_for("cleared", || limit().is_none()).await;
     }
 
@@ -2712,7 +2786,7 @@ mod tests {
         manager.restart(&created.id).unwrap();
         assert_eq!(backend.spawn_count(), 2);
         assert_eq!(
-            backend.request(1).unwrap().args[..4],
+            backend.request(1).unwrap().args,
             ["resume", "codex-session-01", "--model", "gpt-5.3-codex"]
         );
     }
@@ -4005,20 +4079,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn other_providers_are_not_gated() {
+    async fn opencode_gets_the_first_prompt_once_its_window_is_up() {
         let backend = FakePtyBackend::new();
-        let manager = manager_with(&backend);
+        let manager = AgentManager::with_options(ManagerOptions {
+            backend: Arc::new(backend.clone()),
+            startup: StartupOptions {
+                title_timeout: Duration::from_secs(30),
+                ..fast_startup()
+            },
+            ..Default::default()
+        });
         manager
             .create(CreateAgentPayload {
-                provider: ProviderId::Codex,
+                provider: ProviderId::Opencode,
                 initial_prompt: "go".into(),
                 ..payload()
             })
             .await
             .unwrap();
         let pty = backend.ptys()[0].clone();
-        pty.emit_data(TRUST);
-        wait_for("prompt written", || pty.written().contains("go")).await;
+        pty.emit_data(b"loading");
+        tokio::time::sleep(INITIAL_PROMPT_DELAY + Duration::from_millis(300)).await;
+        assert_eq!(pty.written(), "");
+        pty.emit_data(b"\x1b]0;OpenCode\x07");
+        wait_for("prompt written", || pty.written() == "go\r").await;
     }
 
     // ── real PTY integration ────────────────────────────────────────────────

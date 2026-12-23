@@ -18,9 +18,9 @@ describe('formatReviewMessage', () => {
     ).toBe(
       [
         'Here are my review comments on your changes. Please address each one.',
-        'src/a.ts:3\n> const x = 1\nComment: Use y',
-        'src/a.ts:10-11 (removed lines)\n> a\n> b\nComment: Why gone?\nRestore it.',
-        'b.rs:3\n> fn main() {}\nComment: Rename'
+        'src/a.ts:3\n> const x = 1\n\nComment: Use y',
+        'src/a.ts:10-11 (removed lines)\n> a\n> b\n\nComment: Why gone?\nRestore it.',
+        'b.rs:3\n> fn main() {}\n\nComment: Rename'
       ].join('\n\n')
     )
   })

@@ -1,5 +1,5 @@
-//! Incremental reader of the OSC sequences (`ESC ] code ; text BEL|ST`) in PTY output. A sequence may
-//! be split across chunks at any byte.
+//! Incremental reader of the window titles (OSC 0 and 2: `ESC ] code ; text BEL|ST`) in PTY output. A
+//! sequence may be split across chunks at any byte.
 
 /// Longest sequence kept; a longer one is dropped whole.
 const MAX_OSC_BYTES: usize = 4096;
@@ -15,23 +15,14 @@ enum State {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct OscParser {
+pub(crate) struct TitleParser {
     state: State,
     buf: Vec<u8>,
     overflow: bool,
 }
 
-/// A complete OSC sequence.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Osc {
-    /// OSC 0 or 2.
-    Title(String),
-    /// OSC 9 with a message (ConEmu's numbered forms, such as `9;4` progress, are left out).
-    Notification(String),
-}
-
-impl OscParser {
-    pub fn feed(&mut self, data: &[u8], found: &mut impl FnMut(Osc)) {
+impl TitleParser {
+    pub fn feed(&mut self, data: &[u8], found: &mut impl FnMut(String)) {
         for &b in data {
             match self.state {
                 State::Ground => {
@@ -71,7 +62,7 @@ impl OscParser {
         };
     }
 
-    fn finish(&mut self, found: &mut impl FnMut(Osc)) {
+    fn finish(&mut self, found: &mut impl FnMut(String)) {
         self.state = State::Ground;
         if self.overflow {
             return;
@@ -80,18 +71,8 @@ impl OscParser {
         let Some((code, rest)) = text.split_once(';') else {
             return;
         };
-        match code {
-            "0" | "2" => found(Osc::Title(rest.to_string())),
-            "9" => {
-                let numbered = rest
-                    .split(';')
-                    .next()
-                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-                if !numbered {
-                    found(Osc::Notification(rest.to_string()));
-                }
-            }
-            _ => {}
+        if matches!(code, "0" | "2") {
+            found(rest.to_string());
         }
     }
 }
@@ -100,8 +81,8 @@ impl OscParser {
 mod tests {
     use super::*;
 
-    fn all(chunks: &[&[u8]]) -> Vec<Osc> {
-        let mut p = OscParser::default();
+    fn all(chunks: &[&[u8]]) -> Vec<String> {
+        let mut p = TitleParser::default();
         let mut out = Vec::new();
         for c in chunks {
             p.feed(c, &mut |o| out.push(o));
@@ -110,27 +91,16 @@ mod tests {
     }
 
     #[test]
-    fn reads_titles_and_notifications_with_either_end() {
+    fn reads_titles_with_either_end() {
         let got = all(&[b"x\x1b]0;Ready\x07y\x1b]2;two\x1b\\\x1b]9;hello\x07"]);
-        assert_eq!(
-            got,
-            [
-                Osc::Title("Ready".into()),
-                Osc::Title("two".into()),
-                Osc::Notification("hello".into())
-            ]
-        );
+        assert_eq!(got, ["Ready", "two"]);
     }
 
     #[test]
     fn a_sequence_split_at_any_byte_is_read() {
         let bytes = "\x1b]0;⠋ Working\x1b\\".as_bytes();
         for cut in 0..=bytes.len() {
-            assert_eq!(
-                all(&[&bytes[..cut], &bytes[cut..]]),
-                [Osc::Title("⠋ Working".into())],
-                "{cut}"
-            );
+            assert_eq!(all(&[&bytes[..cut], &bytes[cut..]]), ["⠋ Working"], "{cut}");
         }
     }
 
@@ -138,14 +108,11 @@ mod tests {
     fn ignores_progress_other_codes_and_over_long_text() {
         assert!(all(&[b"\x1b]9;4;1;50\x07\x1b]10;?\x07\x1b]8;;http://x\x07"]).is_empty());
         let long = [b"\x1b]0;".as_slice(), &[b'a'; 10_000], b"\x07"].concat();
-        assert_eq!(all(&[&long, b"\x1b]0;ok\x07"]), [Osc::Title("ok".into())]);
+        assert_eq!(all(&[&long, b"\x1b]0;ok\x07"]), ["ok"]);
     }
 
     #[test]
     fn a_broken_sequence_does_not_eat_the_next_one() {
-        assert_eq!(
-            all(&[b"\x1b]0;abc\x1b]0;next\x07"]),
-            [Osc::Title("next".into())]
-        );
+        assert_eq!(all(&[b"\x1b]0;abc\x1b]0;next\x07"]), ["next"]);
     }
 }

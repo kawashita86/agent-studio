@@ -40,7 +40,7 @@ export function formatReviewMessage(comments: DiffComment[]): string {
     comments
       .filter((c) => c.file === file)
       .sort((a, b) => a.start - b.start)
-      .map((c) => `${clean(file)}:${lineLabel(c)}${note(c)}\n${quote(c.quoted)}\nComment: ${clean(c.text).trim()}`)
+      .map((c) => `${clean(file)}:${lineLabel(c)}${note(c)}\n${quote(c.quoted)}\n\nComment: ${clean(c.text).trim()}`)
   )
   return ['Here are my review comments on your changes. Please address each one.', ...blocks].join('\n\n')
 }

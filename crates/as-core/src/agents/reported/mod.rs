@@ -1,11 +1,11 @@
 //! Status that a CLI tells us itself (Claude Code has its own path: the session registry).
 //!
-//! * [`codex`]: Codex, from its terminal title and OSC 9 notifications in the PTY output.
+//! * [`codex`]: Codex, from its terminal title in the PTY output, the question from its screen.
 //! * [`opencode`]: OpenCode, from a small plugin that writes a JSON file per agent.
 
 pub mod codex;
 pub mod opencode;
-mod osc;
+pub(crate) mod osc;
 
 use crate::overview::{OverviewStatus, UsageLimit, WaitingReason};
 

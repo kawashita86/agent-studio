@@ -87,7 +87,7 @@ describe('diff comments', () => {
     expect(within(screen.getByTestId('additions-2')).getByText('Rename it')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Send to bob' }))
     await screen.findByText('Sent 1 comment to bob')
-    expect(onSend).toHaveBeenCalledWith('a1', expect.stringContaining('a.ts:2\n> two\nComment: Rename it'))
+    expect(onSend).toHaveBeenCalledWith('a1', expect.stringContaining('a.ts:2\n> two\n\nComment: Rename it'))
     expect(screen.queryByText('Rename it')).toBeNull()
   })
 

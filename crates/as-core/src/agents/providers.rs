@@ -108,8 +108,6 @@ impl Provider {
                 if let Some(effort) = state.reasoning_effort.as_ref().filter(|e| !e.is_empty()) {
                     args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
                 }
-                // Makes Codex tell its status (`reported::codex`).
-                args.extend(super::reported::codex::config_args());
             }
             ProviderId::Opencode => {
                 args.extend(["--model".into(), state.model.clone()]);
@@ -278,23 +276,16 @@ mod tests {
         let p = get_provider(ProviderId::Codex);
         let mut s = state(ProviderId::Codex, "gpt-5.3-codex");
         s.session_id = Some("codex-session-01".into());
-        let report: Vec<String> = crate::agents::reported::codex::config_args().collect();
-        assert!(report.contains(&"tui.terminal_title=['spinner','status']".to_string()));
-        let args = |mine: &[&str]| {
-            let mut out: Vec<String> = mine.iter().map(ToString::to_string).collect();
-            out.extend(report.clone());
-            out
-        };
         assert_eq!(
             p.build_args(&s),
-            args(&["resume", "codex-session-01", "--model", "gpt-5.3-codex"])
+            ["resume", "codex-session-01", "--model", "gpt-5.3-codex"]
         );
         s.session_id = None;
         s.yolo = true;
         s.reasoning_effort = Some("high".into());
         assert_eq!(
             p.build_args(&s),
-            args(&[
+            [
                 "--sandbox",
                 "workspace-write",
                 "--ask-for-approval",
@@ -303,7 +294,7 @@ mod tests {
                 "gpt-5.3-codex",
                 "-c",
                 "model_reasoning_effort=\"high\""
-            ])
+            ]
         );
     }
 
