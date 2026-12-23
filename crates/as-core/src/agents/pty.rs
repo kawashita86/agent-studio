@@ -229,15 +229,21 @@ impl Write for SharedWriter {
 
 const DSR_QUERY: &[u8] = b"\x1b[6n";
 const DSR_REPLY: &[u8] = b"\x1b[1;1R";
+/// Least size of a read from the PTY, however small the caller's buffer is.
+const DSR_READ: usize = 4096;
 
-/// Reader that answers every cursor-position query (DSR) found in the output stream. The
-/// output is passed through unchanged (the real terminal widget answers too; the extra reply
-/// at the cursor position 1;1 is harmless for a child that does not ask).
+/// Reader that answers every cursor-position query (DSR) found in the output stream and removes
+/// it from what it passes on, so that no terminal widget answers a second time (a second reply
+/// reaches the program as typed input). A query may be split across reads: a trailing start of
+/// one is held back until the next read tells, or passed on at the end of the stream.
 struct DsrResponder<R> {
     inner: R,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    /// Trailing bytes of the previous chunk that may start a split query.
-    carry: Vec<u8>,
+    /// Trailing bytes that may start a split query.
+    held: Vec<u8>,
+    /// Output not yet taken by the caller.
+    ready: Vec<u8>,
+    ended: bool,
 }
 
 impl<R> DsrResponder<R> {
@@ -245,39 +251,58 @@ impl<R> DsrResponder<R> {
         Self {
             inner,
             writer,
-            carry: Vec::new(),
+            held: Vec::new(),
+            ready: Vec::new(),
+            ended: false,
         }
     }
 
     fn scan(&mut self, chunk: &[u8]) {
-        let mut data = std::mem::take(&mut self.carry);
+        let mut data = std::mem::take(&mut self.held);
         data.extend_from_slice(chunk);
-        let count = data
-            .windows(DSR_QUERY.len())
-            .filter(|w| *w == DSR_QUERY)
-            .count();
-        for _ in 0..count {
+        let mut rest = data.as_slice();
+        while let Some(at) = rest.windows(DSR_QUERY.len()).position(|w| w == DSR_QUERY) {
+            self.ready.extend_from_slice(&rest[..at]);
+            rest = &rest[at + DSR_QUERY.len()..];
             let mut w = self.writer.lock();
             let _ = w.write_all(DSR_REPLY).and_then(|()| w.flush());
         }
-        let keep = DSR_QUERY.len() - 1;
-        let start = data.len().saturating_sub(keep);
-        // Keep only a tail that is a proper prefix of the query.
-        self.carry = (start..data.len())
-            .map(|i| &data[i..])
-            .find(|t| DSR_QUERY.starts_with(t))
-            .map(<[u8]>::to_vec)
-            .unwrap_or_default();
+        // The longest tail that is a proper prefix of the query.
+        let first = rest.len().saturating_sub(DSR_QUERY.len() - 1);
+        let split = (first..rest.len())
+            .find(|i| DSR_QUERY.starts_with(&rest[*i..]))
+            .unwrap_or(rest.len());
+        self.ready.extend_from_slice(&rest[..split]);
+        self.held = rest[split..].to_vec();
+    }
+
+    fn end(&mut self) {
+        self.ended = true;
+        self.ready.append(&mut self.held);
     }
 }
 
 impl<R: Read> Read for DsrResponder<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        if n > 0 {
-            let chunk = buf[..n].to_vec();
-            self.scan(&chunk);
+        if buf.is_empty() {
+            return Ok(0);
         }
+        // Returning 0 means the end: read on while there is nothing to pass on.
+        while self.ready.is_empty() && !self.ended {
+            let mut chunk = vec![0; buf.len().max(DSR_READ)];
+            match self.inner.read(&mut chunk) {
+                Ok(0) => self.end(),
+                Ok(n) => self.scan(&chunk[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted || self.held.is_empty() => {
+                    return Err(e);
+                }
+                // The held bytes go out first; the stream is over.
+                Err(_) => self.end(),
+            }
+        }
+        let n = buf.len().min(self.ready.len());
+        buf[..n].copy_from_slice(&self.ready[..n]);
+        self.ready.drain(..n);
         Ok(n)
     }
 }
@@ -297,45 +322,76 @@ mod tests {
         }
     }
 
-    fn run(chunks: &[&[u8]]) -> (Vec<u8>, Vec<u8>) {
+    /// Delivers one chunk per read, like a PTY.
+    struct Chunks(std::collections::VecDeque<Vec<u8>>);
+    impl Read for Chunks {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(mut chunk) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            let n = buf.len().min(chunk.len());
+            buf[..n].copy_from_slice(&chunk[..n]);
+            if n < chunk.len() {
+                self.0.push_front(chunk.split_off(n));
+            }
+            Ok(n)
+        }
+    }
+
+    /// What is passed on and what is replied, reading with a buffer of `size` bytes.
+    fn run(chunks: &[&[u8]], size: usize) -> (Vec<u8>, Vec<u8>) {
         let sink = Arc::new(Mutex::new(Vec::new()));
         let writer: Arc<Mutex<Box<dyn Write + Send>>> =
             Arc::new(Mutex::new(Box::new(Sink(sink.clone()))));
-        let mut out = Vec::new();
-        for c in chunks {
-            let mut r = DsrResponder::new(*c, writer.clone());
-            let mut buf = [0u8; 64];
-            let n = r.read(&mut buf).unwrap();
+        // An empty chunk would read as the end.
+        let chunks = chunks.iter().filter(|c| !c.is_empty());
+        let inner = Chunks(chunks.map(|c| c.to_vec()).collect());
+        let mut reader = DsrResponder::new(inner, writer);
+        let (mut out, mut buf) = (Vec::new(), vec![0; size]);
+        loop {
+            let n = reader.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
             out.extend_from_slice(&buf[..n]);
-            // Re-use the carry across chunks by scanning through one responder instead.
-            let _ = r;
         }
         let replies = sink.lock().clone();
         (out, replies)
     }
 
     #[test]
-    fn answers_a_query_and_passes_output_through() {
-        let (out, replies) = run(&[b"a\x1b[6nb"]);
-        assert_eq!(out, b"a\x1b[6nb");
-        assert_eq!(replies, DSR_REPLY);
+    fn answers_a_query_and_removes_it_from_the_output() {
+        let (out, replies) = run(&[b"a\x1b[6nb\x1b[6n"], 64);
+        assert_eq!(out, b"ab");
+        assert_eq!(replies, [DSR_REPLY, DSR_REPLY].concat());
     }
 
     #[test]
-    fn answers_a_query_split_across_chunks() {
-        let sink = Arc::new(Mutex::new(Vec::new()));
-        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
-            Arc::new(Mutex::new(Box::new(Sink(sink.clone()))));
-        let mut r = DsrResponder::new(io::empty(), writer);
-        r.scan(b"xx\x1b[");
-        assert!(sink.lock().is_empty());
-        r.scan(b"6nyy\x1b[6n");
-        assert_eq!(*sink.lock(), [DSR_REPLY, DSR_REPLY].concat());
+    fn answers_a_query_split_anywhere_also_with_a_small_buffer() {
+        let text: &[u8] = b"xx\x1b[6nyy";
+        for at in 0..=text.len() {
+            for size in [1, 3, 64] {
+                let (out, replies) = run(&[&text[..at], &text[at..]], size);
+                assert_eq!(out, b"xxyy", "split at {at}, buffer {size}");
+                assert_eq!(replies, DSR_REPLY, "split at {at}, buffer {size}");
+            }
+        }
+        let bytes: Vec<&[u8]> = text.chunks(1).collect();
+        assert_eq!(run(&bytes, 2), (b"xxyy".to_vec(), DSR_REPLY.to_vec()));
     }
 
     #[test]
-    fn plain_output_gets_no_reply() {
-        let (_, replies) = run(&[b"hello \x1b[31mred\x1b[0m"]);
+    fn a_read_of_only_a_query_is_not_the_end() {
+        let (out, _) = run(&[b"\x1b[6n", b"after"], 64);
+        assert_eq!(out, b"after");
+    }
+
+    #[test]
+    fn other_output_passes_unchanged_and_held_bytes_leave_at_the_end() {
+        let chunks: [&[u8]; 4] = [b"hello \x1b", b"[31mred\x1b", b"\x1b[0m", b"end\x1b["];
+        let (out, replies) = run(&chunks, 64);
+        assert_eq!(out, chunks.concat());
         assert!(replies.is_empty());
+        assert_eq!(run(&[b"\x1b"], 64).0, b"\x1b");
     }
 }

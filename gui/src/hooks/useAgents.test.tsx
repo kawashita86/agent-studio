@@ -234,6 +234,21 @@ describe('useAgents', () => {
     expect(a).not.toContain('beta')
     expect(result.current.agents.get('b')?.output.text()).not.toContain('alpha')
   })
+
+  it('leaves the queries of a just started agent to answer, not those of one running for a while', async () => {
+    listAgents.mockResolvedValue([
+      makeAgent('young', { status: 'running', startedAt: new Date(Date.now() - 2_000).toISOString() }),
+      makeAgent('old', { status: 'running', startedAt: new Date(Date.now() - 60_000).toISOString() })
+    ])
+    getAgentBuffer.mockResolvedValue(['\x1b[6n'])
+
+    const { result } = renderHook(() => useAgents())
+    await waitFor(() => expect(result.current.agents.size).toBe(2))
+
+    expect(result.current.agents.get('young')?.output.answeredTo).toBe(0)
+    const old = result.current.agents.get('old')?.output
+    expect(old?.answeredTo).toBe(old?.end)
+  })
 })
 
 describe('useAgents output', () => {

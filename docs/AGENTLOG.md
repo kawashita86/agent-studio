@@ -679,3 +679,40 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - `renderAnnotation` wrappers are keyed by index: key your own element by id.
 - `SendInput` starts a stopped agent and ends with Enter (which answers an open dialog): check the status before sending text the
   user did not type at the terminal.
+
+## First Windows test of stage 2 (2026-12-23)
+
+- A new first-run dialog of a CLI needs a phrase in `startup::PHRASES`, or the first Enter answers it: Codex's Windows sandbox
+  question took the administrator option, Claude's bypass warning took "No, exit". Read the CLI's source for follow-up questions.
+- Codex's sandbox question and setup are drawn over the composer, after the title: a title does not mean "ready" then, and
+  the setup's clock is output too. Only the replayed screen tells that the setup is over.
+- ConPTY sets the window title to the program's path at once: never take "any title" as a sign of life.
+- Steps timed from the spawn collapse when a gate holds them: measure the gap after `/rename` from its write.
+- The terminal's own replies and mouse reports are full of digits: they are not the user's answer to a dialog.
+- A new xterm replays saved output and answers the old queries in it again (as typed text for the program). `TerminalOutput`
+  remembers what was answered; the first replay of a fresh process must answer (OpenCode shows nothing before it got replies).
+- OpenCode 2.x: no `--model`, plugins only as folders, new event names, a shared service unless `--standalone`. Its first run can
+  take a minute, and 1.19.6 ignores an Enter 0.5 s after its title.
+- An app opened by the Windows Installer inherits Redirection Trust: error 448 on user-made junctions, in all children.
+- Two Codex agents started at once in a brand-new `CODEX_HOME` can fail on its background server; start them apart in tests.
+
+## Second Windows test: slow computers (2026-12-23)
+
+- Never let a timeout decide that a CLI is ready when an Enter could accept something: Codex took over 20 s to set its title, the
+  prompt went out and its Enter accepted the administrator sandbox. Look at the replayed screen before the text and the Enter.
+- Fixed pauses between text and Enter fail on a busy computer: wait for the echo.
+- OpenCode 2.x sets its title before its models are loaded. It then shows, for seconds, no model, `No provider selected`,
+  `m2 (unavailable)` or **its free hosted model**, and a prompt sent then goes there.
+- `ESC[6n` must have one answerer: on Windows the daemon answers and removes the query. A second answer became `C/rename`.
+- `FORCE_COLOR` colours even `--version`: strip escapes before parsing.
+- To reproduce a slow computer: SIGSTOP / SIGCONT the CLI's processes (5 to 30 % running), and a stand-in CLI that draws the
+  screens of the report on its timeline and logs every key with the screen it hit.
+
+## Third Windows test: very slow computers (2026-12-23)
+
+- Codex draws a ready-looking input box without `loading` up to 100 s before it sets its title and asks about the sandbox. Only its
+  title counts. Do not bring back a time limit for it.
+- An Enter can be ignored or become a line break. Check that the text left the input box before typing anything else.
+- Never send a second Enter blindly: it approves a permission dialog that opened after the first.
+- OpenCode 1.x prints its session id only at exit, which a restart kills: the status plugin reports it.
+- Replaying a screen is CPU work: `spawn_blocking` in async code.

@@ -153,10 +153,13 @@ fn show_main_window(app: &tauri::AppHandle) {
 }
 
 /// Open the desktop window and block until it is closed. Closing the window stops an idle daemon; with agents running the daemon and its agents live on.
-pub fn run_gui(home: Option<PathBuf>) -> Result<()> {
+pub fn run_gui(home: Option<PathBuf>, restriction: Option<String>) -> Result<()> {
     let paths = resolve_paths(home)?;
     let _guard = logging::init(&paths, logging::GUI_LOG_PREFIX, false);
     tracing::info!("starting desktop app");
+    if let Some(warning) = restriction {
+        tracing::warn!("{warning}");
+    }
     let link = DaemonLink::new();
     let events = Arc::new(EventQueue::new());
     let app = tauri::Builder::default()
