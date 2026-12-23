@@ -174,7 +174,7 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     openUpdateDownload: () => ({ ok: false, error: 'Not available yet' }),
 
     // MCP
-    getMcpServerStatus: () => ({ running: false, port: null, error: null, managerWorkspace: null }),
+    getMcpServerStatus: () => ({ running: true, port: 43117, error: null, managerWorkspace: null }),
 
     // Notifications
     dismissNotification: noop,

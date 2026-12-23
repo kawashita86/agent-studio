@@ -12,6 +12,10 @@ keep working while the window is closed.
 |------|------|
 | ![One agent in a full terminal](docs/images/chat.png) | ![Several agents side by side](docs/images/grid.png) |
 
+**MCP**: every MCP server your agents can reach in Claude Code, Codex and OpenCode, on one page.
+
+![MCP: servers of the three CLIs with their health, tools and missing copies](docs/images/mcp.png)
+
 *Screenshots show the built-in demo data.*
 
 ## Modern Workspace
@@ -26,9 +30,9 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
 
 ## Features
 
-- **Three views**: *Chat* (one agent, full terminal), *Grid* (tiles per project, with a broadcast bar that sends one message to every
-  running agent) and *Overview* ("which agents need me?": counts, needs-you list with wait timers, last hour, sessions, events,
-  timeline, waits).
+- **Four views**: *Chat* (one agent, full terminal), *Grid* (tiles per project, with a broadcast bar that sends one message to every
+  running agent), *Overview* ("which agents need me?": counts, needs-you list with wait timers, last hour, sessions, events,
+  timeline, waits) and *MCP* (below).
 - **Agents that outlive the window**: with agents running, closing the app can leave them running in the daemon; open the app again and
   you are back. With nothing running the daemon stops with the app.
 - **Resume sessions** of Claude and Codex, import existing sessions as idle agents, several **Claude profiles**
@@ -36,6 +40,9 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
 - **Notifications** when an agent needs you, finishes or fails (in-app and OS notifications).
 - **Usage and plan limits**: tokens and API-equivalent cost per day/week/month from the local logs, Claude plan windows (5 h / weekly)
   as Claude Code reports them, optional alerts (details below).
+- **MCP servers in one place**: the MCP view lists the servers of Claude Code, Codex and OpenCode (user, project, plugins, claude.ai
+  connectors) with live health and tools. Test a server, sign in, turn it or single tools on and off, add one by pasting a command,
+  JSON, TOML or URL, or copy it to another CLI. Every file change is previewed first, backed up and can be undone; secrets are masked.
 - **Manager agent + MCP server**: a Claude agent that creates, lists, messages and stops the other agents through `studio_*` tools,
   and **headless runs** (a provider CLI run in the background, with a rendered log).
 - **Git panel** (changes with a unified or side-by-side diff, stage, commit, push, branches, read-only PR review through `gh`),
