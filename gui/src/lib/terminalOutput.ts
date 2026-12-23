@@ -4,6 +4,9 @@
  *
  * Positions are absolute within an epoch: `start` characters were dropped so far, `end` were ever appended. A reader
  * remembers (epoch, position); `replace` and `clear` start a new epoch, after which it must reset and replay.
+ *
+ * Output also holds queries of the program (cursor position, colours, ...) that a terminal answers as it parses them. Up to
+ * `answeredTo` they have been answered already: a replay must not send those replies to the program again.
  */
 
 export const TERMINAL_OUTPUT_CAP = 2_000_000
@@ -29,6 +32,7 @@ export class TerminalOutput {
   private dropped = 0
   private appended = 0
   private generation = 0
+  private answered = 0
   private readonly listeners = new Set<() => void>()
 
   constructor(
@@ -48,6 +52,21 @@ export class TerminalOutput {
     return this.generation
   }
 
+  /** Position (current epoch) up to which queries count as answered; 0 when none does. */
+  get answeredTo(): number {
+    return this.answered
+  }
+
+  /** The caller answers the queries up to `position` itself (claimed when the text is handed to its terminal). */
+  claimAnswers(position: number): void {
+    this.answered = Math.max(this.answered, position)
+  }
+
+  /** Everything held is old: nobody should answer it. */
+  markAnswered(): void {
+    this.claimAnswers(this.appended)
+  }
+
   get isEmpty(): boolean {
     return this.appended === this.dropped
   }
@@ -60,9 +79,11 @@ export class TerminalOutput {
     return this.chunks.join('')
   }
 
-  append(text: string): void {
+  append(text: string, answered = false): void {
     if (!text) return
     this.push(text)
+    // Before the listeners read it.
+    if (answered) this.markAnswered()
     this.notify()
   }
 
@@ -78,25 +99,33 @@ export class TerminalOutput {
   }
 
   /** Swap the whole content (new epoch), unless what would be held is what is held already. */
-  replace(text: string): void {
+  replace(text: string, answered = false): void {
     const next = new TerminalOutput(this.cap, this.entrySize)
     next.push(text)
-    if (next.text() === this.text()) return
+    if (next.text() === this.text()) {
+      if (answered) this.markAnswered()
+      return
+    }
     this.chunks = next.chunks
     this.dropped = next.dropped
     this.appended = next.appended
     this.generation += 1
+    // The same terminal read again: what was answered before stays answered.
+    this.answered = answered || this.answered > 0 ? next.appended : 0
     this.notify()
   }
 
   /** Make the content `text`, without a reset when it only adds to what is held. */
-  extendOrReplace(text: string): void {
+  extendOrReplace(text: string, answered = false): void {
     const current = this.text()
-    if (text.startsWith(current)) this.append(text.slice(current.length))
-    else this.replace(text)
+    if (answered) this.markAnswered()
+    if (text.startsWith(current)) this.append(text.slice(current.length), answered)
+    else this.replace(text, answered)
   }
 
   clear(): void {
+    // A new process: its queries are unanswered.
+    this.answered = 0
     if (this.isEmpty) return
     this.chunks = []
     this.dropped = 0

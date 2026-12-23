@@ -9,6 +9,7 @@ import { bytesToBase64, utf8Bytes, type ProtoRequest, type ProtoResponse } from 
 import { compact } from './mappers'
 import type { TerminalInfo } from './generated'
 import { createAgentStreams, terminalSubscribeRequest } from './streams'
+import { noteSpawnedTerminal } from '../lib/spawnedTerminals'
 
 /** Size a shell starts with; the renderer sends its real size as soon as the pane is mounted. */
 const INITIAL_COLS = 80
@@ -86,6 +87,7 @@ export function createTerminalMethods(ctx: BridgeContext): MethodGroup & { testT
       compact({ project_dir: projectDir, cwd: options?.cwd, group_id: options?.groupId, cols: INITIAL_COLS, rows: INITIAL_ROWS }),
       'terminal_spawned'
     )
+    noteSpawnedTerminal(spawned.terminalId)
     observe(spawned.layout)
     return spawned
   }

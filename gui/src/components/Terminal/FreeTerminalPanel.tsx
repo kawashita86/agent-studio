@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import type { FreeTerminalLayout } from '@shared/types'
 import { TerminalPane } from './TerminalPane'
 import { TerminalOutput } from '../../lib/terminalOutput'
+import { takeSpawnedTerminal } from '../../lib/spawnedTerminals'
 import styles from './FreeTerminalPanel.module.css'
 
 interface FreeTerminalPanelProps {
@@ -210,7 +211,8 @@ function TerminalPaneHost({ paneId, projectDir, isActive, onClick }: TerminalPan
         const existing = await window.hydra.getFreeTerminalBuffer(paneId)
         if (cancelled) return
         if (existing.exists) {
-          output.extendOrReplace(existing.data)
+          // Each mount replays the buffer: only the first one of a shell we just started may answer it.
+          output.extendOrReplace(existing.data, !takeSpawnedTerminal(paneId))
         }
       } catch { /* noop */ }
     })()
