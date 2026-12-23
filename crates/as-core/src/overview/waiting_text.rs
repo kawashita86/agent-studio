@@ -212,7 +212,7 @@ fn is_unsafe_one_line(c: char) -> bool {
 }
 
 /// Makes text stand on one line and cuts it to 200 characters with an ellipsis.
-fn one_line(text: &str) -> Option<String> {
+pub(crate) fn one_line(text: &str) -> Option<String> {
     let replaced: String = text
         .chars()
         .map(|c| if is_unsafe_one_line(c) { ' ' } else { c })

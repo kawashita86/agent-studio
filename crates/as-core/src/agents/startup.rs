@@ -27,6 +27,7 @@ use std::time::Duration;
 use regex::Regex;
 
 use super::model_detect::strip_ansi;
+use super::reported::osc::TitleParser;
 
 /// Phrases of the first-run dialogs, compared after removing everything but letters and digits
 /// (the terminal UI may position words with cursor moves instead of spaces).
@@ -66,6 +67,9 @@ pub struct StartupOptions {
     pub poll: Duration,
     /// Without any output from the CLI, write anyway after this long.
     pub no_output_grace: Duration,
+    /// OpenCode: wait after its first title before writing, and for that title at most this long.
+    pub title_settle: Duration,
+    pub title_timeout: Duration,
 }
 
 impl Default for StartupOptions {
@@ -75,12 +79,14 @@ impl Default for StartupOptions {
             trust_timeout: Duration::from_secs(300),
             poll: Duration::from_millis(100),
             no_output_grace: Duration::from_secs(10),
+            title_settle: Duration::from_millis(500),
+            title_timeout: Duration::from_secs(20),
         }
     }
 }
 
 /// Is one of Claude's first-run dialogs ("do you trust this folder", MCP server approval, custom
-/// API key) in `raw` (terminal output, escapes allowed)?
+/// API key), or Codex's folder question, in `raw` (terminal output, escapes allowed)?
 pub fn contains_trust_prompt(raw: &str) -> bool {
     let plain = strip_ansi(raw).to_lowercase();
     let squashed = NON_ALNUM.replace_all(&plain, "");
@@ -193,12 +199,76 @@ impl TrustGate {
     }
 }
 
+/// Holds the startup input of OpenCode until its window is up: it needs seconds to start (5 s
+/// measured with 1.19.6), sets its title then, and loses what was typed before.
+#[derive(Debug)]
+pub struct TitleGate {
+    started_ms: u64,
+    parser: TitleParser,
+    seen_at: Option<u64>,
+}
+
+impl TitleGate {
+    pub fn new(now_ms: u64) -> Self {
+        Self {
+            started_ms: now_ms,
+            parser: TitleParser::default(),
+            seen_at: None,
+        }
+    }
+
+    pub fn on_output(&mut self, data: &[u8], now_ms: u64) {
+        if self.seen_at.is_none() {
+            let mut seen = false;
+            self.parser
+                .feed(data, &mut |t| seen |= !t.trim().is_empty());
+            self.seen_at = seen.then_some(now_ms);
+        }
+    }
+
+    pub fn poll(&self, now_ms: u64, options: &StartupOptions) -> GateState {
+        let since = |t: u64| Duration::from_millis(now_ms.saturating_sub(t));
+        let ready = match self.seen_at {
+            Some(at) => since(at) >= options.title_settle,
+            // The user may have switched titles off.
+            None => since(self.started_ms) >= options.title_timeout,
+        };
+        if ready {
+            GateState::Proceed
+        } else {
+            GateState::Wait
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const PROMPT: &str = "\x1b[1m Do you trust the files in this folder?\x1b[0m\r\n \x1b[36m\u{276f} 1. Yes, I trust this folder\x1b[0m\r\n   2. No, exit\r\n";
     const MAIN_UI: &str = "\x1b[2J\x1b[H\u{256d}\u{2500} Welcome to Claude Code \u{2500}\u{256e}\r\n> Try \"how does this project work?\"\r\n? for shortcuts";
+
+    #[test]
+    fn the_title_gate_waits_for_the_first_title() {
+        let mut gate = TitleGate::new(0);
+        gate.on_output(b"\x1b[?2004h", 100);
+        assert_eq!(gate.poll(5_000, &opts()), GateState::Wait);
+        gate.on_output(b"\x1b]0;Open", 5_300);
+        gate.on_output(b"Code\x07", 5_300);
+        assert_eq!(gate.poll(5_700, &opts()), GateState::Wait);
+        assert_eq!(gate.poll(5_800, &opts()), GateState::Proceed);
+        assert_eq!(TitleGate::new(0).poll(20_000, &opts()), GateState::Proceed);
+    }
+
+    #[test]
+    fn recognises_codexs_folder_question() {
+        for text in [
+            "Folder access\r\n Trust this folder? Codex can read, edit, and run files here",
+            "Do you trust the contents of this directory? Working with untrusted contents",
+        ] {
+            assert!(contains_trust_prompt(text));
+        }
+    }
 
     fn opts() -> StartupOptions {
         StartupOptions::default()

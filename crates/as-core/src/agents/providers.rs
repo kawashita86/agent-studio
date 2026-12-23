@@ -45,6 +45,14 @@ pub struct Provider {
     missing_error: &'static str,
 }
 
+/// What `--full-auto` meant; current Codex rejects that flag.
+const CODEX_YOLO_ARGS: [&str; 4] = [
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
+];
+
 static CLAUDE: Provider = Provider {
     id: ProviderId::Claude,
     command: "claude",
@@ -56,7 +64,7 @@ static CODEX: Provider = Provider {
     id: ProviderId::Codex,
     command: "codex",
     supports_resume: true,
-    yolo_flag: Some("--full-auto"),
+    yolo_flag: Some("--sandbox workspace-write --ask-for-approval on-request"),
     missing_error: "Codex CLI not found. Install it with: npm install -g @openai/codex or bun add -g @openai/codex",
 };
 static OPENCODE: Provider = Provider {
@@ -94,7 +102,7 @@ impl Provider {
                     args.extend(["resume".into(), sid.clone()]);
                 }
                 if state.yolo {
-                    args.push("--full-auto".into());
+                    args.extend(CODEX_YOLO_ARGS.map(String::from));
                 }
                 args.extend(["--model".into(), state.model.clone()]);
                 if let Some(effort) = state.reasoning_effort.as_ref().filter(|e| !e.is_empty()) {
@@ -138,24 +146,26 @@ impl Provider {
                 args
             }
             ProviderId::Codex => {
-                let mut args = vec![s("--model"), model.clone(), s("-q"), s(prompt)];
-                if let Some(effort) = reasoning_effort.filter(|e| !e.is_empty()) {
-                    args.extend([s("-c"), format!("model_reasoning_effort=\"{effort}\"")]);
-                }
-                args
-            }
-            ProviderId::Opencode => {
+                // `codex exec`; like the other CLIs' print mode it runs in any folder the user picked.
                 let mut args = vec![
-                    s("-p"),
-                    s(prompt),
-                    s("--output-format"),
-                    s("text"),
+                    s("exec"),
+                    s("--skip-git-repo-check"),
                     s("--model"),
                     model.clone(),
                 ];
+                if let Some(effort) = reasoning_effort.filter(|e| !e.is_empty()) {
+                    args.extend([s("-c"), format!("model_reasoning_effort=\"{effort}\"")]);
+                }
+                // `--`: a prompt may start with a dash.
+                args.extend([s("--"), s(prompt)]);
+                args
+            }
+            ProviderId::Opencode => {
+                let mut args = vec![s("run"), s("--model"), model.clone()];
                 if let Some(sid) = resume_session_id {
                     args.extend([s("--session"), s(sid)]);
                 }
+                args.extend([s("--"), s(prompt)]);
                 args
             }
         }
@@ -276,7 +286,10 @@ mod tests {
         assert_eq!(
             p.build_args(&s),
             [
-                "--full-auto",
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request",
                 "--model",
                 "gpt-5.3-codex",
                 "-c",
@@ -333,26 +346,19 @@ mod tests {
                 Some("low")
             ),
             [
+                "exec",
+                "--skip-git-repo-check",
                 "--model",
                 "m",
-                "-q",
-                "do it",
                 "-c",
-                "model_reasoning_effort=\"low\""
+                "model_reasoning_effort=\"low\"",
+                "--",
+                "do it"
             ]
         );
         assert_eq!(
             get_provider(ProviderId::Opencode).build_headless_args(&m, "do it", Some("sid"), None),
-            [
-                "-p",
-                "do it",
-                "--output-format",
-                "text",
-                "--model",
-                "m",
-                "--session",
-                "sid"
-            ]
+            ["run", "--model", "m", "--session", "sid", "--", "do it"]
         );
     }
 

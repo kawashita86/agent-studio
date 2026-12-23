@@ -100,6 +100,17 @@ export interface OverviewSession {
   changes?: AgentChanges
   /** The permission dialog on a waiting Claude agent's screen, when the daemon found one; absent means use Jump. */
   permissionPrompt?: PermissionPromptInfo
+  /** The CLI told the status itself (not guessed from output silence); absent from older daemons. */
+  statusReported?: boolean
+  /** Set while the agent is stopped by a usage limit (display only). */
+  usageLimit?: UsageLimit
+}
+
+export interface UsageLimit {
+  /** Epoch ms when the limit resets, `null` when unknown. */
+  resetsAt: number | null
+  /** The CLI waits and goes on without the user. */
+  continuesByItself: boolean
 }
 
 export interface OverviewCounts {

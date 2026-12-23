@@ -1,7 +1,12 @@
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import type { GitStatus, GitCommit, GitFileContents } from '@shared/types'
+import type { OverviewSession } from '@shared/overview/types'
 import { MonacoDiffViewer } from './MonacoDiffViewer'
-import { PierreDiffViewer } from './PierreDiffViewer'
+import { FileDiffView } from './comments/FileDiffView'
+import { LineForm } from './comments/LineForm'
+import { ReviewBar, type ReviewAgent } from './comments/ReviewBar'
+import { diffModel } from './comments/model'
+import { openDraft, recheck } from './comments/store'
 import { useFeatureFlag } from '../../lib/featureFlags'
 import styles from './ChangesTab.module.css'
 
@@ -12,6 +17,13 @@ interface ChangesTabProps {
   commits: GitCommit[]
   onRefresh: () => Promise<void>
   onExpandedChange: (expanded: boolean) => void
+  /** The agent whose changes are reviewed: comments are kept and sent per agent. */
+  agent: ReviewAgent
+  session: OverviewSession | undefined
+  onSendToAgent: (agentId: string, message: string) => Promise<boolean>
+  /** Kept by the panel: this tab starts afresh for every agent, a half-typed message must not be lost. */
+  commitMsg: string
+  onCommitMsgChange: (message: string) => void
 }
 
 function ExpandIcon() {
@@ -48,7 +60,12 @@ export function ChangesTab({
   status,
   commits,
   onRefresh,
-  onExpandedChange
+  onExpandedChange,
+  agent,
+  session,
+  onSendToAgent,
+  commitMsg,
+  onCommitMsgChange
 }: ChangesTabProps) {
   const useExperimentalViews = useFeatureFlag('experimentalViews')
   const [selectedFile, setSelectedFile] = useState<string | null>(null)
@@ -81,35 +98,73 @@ export function ChangesTab({
     },
     [fileListWidth]
   )
-  const [fileContents, setFileContents] = useState<GitFileContents | null>(null)
+  const [loaded, setLoaded] = useState<{ file: string; contents: GitFileContents } | null>(null)
+  const [lineFormOpen, setLineFormOpen] = useState(false)
+  const addCommentRef = useRef<HTMLButtonElement>(null)
+  // Only the newest load may land: an older one would show a file under another file's name.
+  const loadRef = useRef(0)
   const [loadingDiff, setLoadingDiff] = useState(false)
-  const [commitMsg, setCommitMsg] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const handleSelectFile = useCallback(
+  const loadFile = useCallback(
     async (file: string) => {
-      if (selectedFile === file) {
-        setSelectedFile(null)
-        setFileContents(null)
-        setDiffFullscreen(false)
-        onExpandedChange(false)
-        return
-      }
-      setSelectedFile(file)
-      setLoadingDiff(true)
-      onExpandedChange(true)
+      const load = ++loadRef.current
       try {
         const contents = await window.hydra.gitFileContents(projectDir, file)
-        setFileContents(contents)
+        if (load === loadRef.current) setLoaded({ file, contents })
       } catch {
-        setFileContents(null)
+        if (load === loadRef.current) setLoaded(null)
       } finally {
-        setLoadingDiff(false)
+        if (load === loadRef.current) setLoadingDiff(false)
       }
     },
-    [projectDir, selectedFile, onExpandedChange]
+    [projectDir]
   )
+
+  const closeDiff = useCallback(() => {
+    loadRef.current++
+    setSelectedFile(null)
+    setLoaded(null)
+    setLoadingDiff(false)
+    setLineFormOpen(false)
+    setDiffFullscreen(false)
+    onExpandedChange(false)
+  }, [onExpandedChange])
+
+  const openFile = useCallback(
+    (file: string) => {
+      setSelectedFile(file)
+      setLineFormOpen(false)
+      setLoadingDiff(true)
+      onExpandedChange(true)
+      void loadFile(file)
+    },
+    [loadFile, onExpandedChange]
+  )
+
+  const handleSelectFile = useCallback(
+    (file: string) => (selectedFile === file ? closeDiff() : openFile(file)),
+    [selectedFile, closeDiff, openFile]
+  )
+
+  // A refresh of the status also reloads the open diff, without the loading placeholder.
+  const selectedRef = useRef(selectedFile)
+  selectedRef.current = selectedFile
+  useEffect(() => {
+    if (selectedRef.current) void loadFile(selectedRef.current)
+  }, [status, loadFile])
+
+  const fileContents = loaded && loaded.file === selectedFile ? loaded.contents : null
+  const model = useMemo(
+    () => (loaded ? diffModel(loaded.file, loaded.contents.original, loaded.contents.modified) : null),
+    [loaded]
+  )
+  useEffect(() => {
+    if (loaded && model) recheck(agent.id, loaded.file, model)
+  }, [agent.id, loaded, model])
+
+  const focusAddComment = useCallback(() => addCommentRef.current?.focus(), [])
 
   const handleCommit = useCallback(
     async (push: boolean) => {
@@ -121,10 +176,8 @@ export function ChangesTab({
         if (push) {
           await window.hydra.gitPush(projectDir)
         }
-        setCommitMsg('')
-        setSelectedFile(null)
-        setFileContents(null)
-        onExpandedChange(false)
+        onCommitMsgChange('')
+        closeDiff()
         await onRefresh()
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Commit failed')
@@ -132,7 +185,7 @@ export function ChangesTab({
         setBusy(false)
       }
     },
-    [projectDir, commitMsg, onRefresh, onExpandedChange]
+    [projectDir, commitMsg, onCommitMsgChange, onRefresh, closeDiff]
   )
 
   const allFiles = status
@@ -148,153 +201,190 @@ export function ChangesTab({
   const hasDiff = selectedFile && (fileContents || loadingDiff)
 
   return (
-    <div className={hasDiff ? styles.splitLayout : styles.normalLayout}>
-      <div
-        className={`${hasDiff ? styles.fileListSide : ''} ${diffFullscreen ? styles.fileListHidden : ''}`.trim() || undefined}
-        style={hasDiff && !diffFullscreen ? { width: fileListWidth } : undefined}
-      >
-        {error && <div className={styles.error}>{error}</div>}
+    <div className={styles.tab}>
+      <div className={hasDiff ? styles.splitLayout : styles.normalLayout}>
+        <div
+          className={`${hasDiff ? styles.fileListSide : ''} ${diffFullscreen ? styles.fileListHidden : ''}`.trim() || undefined}
+          style={hasDiff && !diffFullscreen ? { width: fileListWidth } : undefined}
+        >
+          {error && <div className={styles.error}>{error}</div>}
 
-        {/* File status */}
-        {status && (
-          <div className={styles.section}>
-            <span className={styles.sectionLabel}>Changes ({allFiles.length})</span>
-            {allFiles.length === 0 ? (
-              <div className={styles.empty}>Working tree clean</div>
-            ) : (
-              <div className={styles.fileList}>
-                {allFiles.map(({ file, type }) => (
-                  <button
-                    key={`${type}-${file}`}
-                    className={`${styles.fileItem} ${selectedFile === file ? styles.fileItemActive : ''}`}
-                    onClick={() => void handleSelectFile(file)}
-                  >
-                    <span
-                      className={`${styles.fileStatus} ${
-                        type === 'staged'
-                          ? styles.statusStaged
-                          : type === 'modified'
-                            ? styles.statusModified
-                            : styles.statusUntracked
-                      }`}
+          {/* File status */}
+          {status && (
+            <div className={styles.section}>
+              <span className={styles.sectionLabel}>Changes ({allFiles.length})</span>
+              {allFiles.length === 0 ? (
+                <div className={styles.empty}>Working tree clean</div>
+              ) : (
+                <div className={styles.fileList}>
+                  {allFiles.map(({ file, type }) => (
+                    <button
+                      key={`${type}-${file}`}
+                      className={`${styles.fileItem} ${selectedFile === file ? styles.fileItemActive : ''}`}
+                      onClick={() => handleSelectFile(file)}
                     >
-                      {type === 'staged' ? 'S' : type === 'modified' ? 'M' : '?'}
-                    </span>
-                    <span className={styles.fileName}>{file}</span>
-                  </button>
+                      <span
+                        className={`${styles.fileStatus} ${
+                          type === 'staged'
+                            ? styles.statusStaged
+                            : type === 'modified'
+                              ? styles.statusModified
+                              : styles.statusUntracked
+                        }`}
+                      >
+                        {type === 'staged' ? 'S' : type === 'modified' ? 'M' : '?'}
+                      </span>
+                      <span className={styles.fileName}>{file}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Commit */}
+          {status && allFiles.length > 0 && (
+            <div className={styles.commitSection}>
+              <span className={styles.sectionLabel}>Commit</span>
+              <textarea
+                className={styles.commitInput}
+                value={commitMsg}
+                onChange={(e) => onCommitMsgChange(e.target.value)}
+                placeholder="Commit message..."
+                rows={2}
+              />
+              <div className={styles.commitActions}>
+                <button
+                  className={styles.commitBtn}
+                  disabled={!commitMsg.trim() || busy}
+                  onClick={() => void handleCommit(false)}
+                >
+                  Commit
+                </button>
+                <button
+                  className={`${styles.commitBtn} ${styles.commitBtnPrimary}`}
+                  disabled={!commitMsg.trim() || busy}
+                  onClick={() => void handleCommit(true)}
+                >
+                  Commit & Push
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Recent commits */}
+          {commits.length > 0 && (
+            <div className={styles.section}>
+              <span className={styles.sectionLabel}>Recent Commits</span>
+              <div className={styles.commitLog}>
+                {commits.map((c) => (
+                  <div key={c.hash} className={styles.logEntry}>
+                    <span className={styles.logHash}>{c.hash}</span>
+                    <span className={styles.logMessage}>{c.message}</span>
+                    <span className={styles.logDate}>{relativeDate(c.date)}</span>
+                  </div>
                 ))}
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* Resize handle */}
+        {hasDiff && !diffFullscreen && (
+          <div
+            className={`${styles.resizeHandle} ${isResizing ? styles.resizeActive : ''}`}
+            onPointerDown={handleResizeDown}
+          />
+        )}
+
+        {/* Diff viewer */}
+        {hasDiff && (
+          <div className={styles.diffSide}>
+            <div className={styles.diffHeader}>
+              <span className={styles.sectionLabel}>Diff: {selectedFile}</span>
+              <div className={styles.diffHeaderActions}>
+                {useExperimentalViews && fileContents && (
+                  <button
+                    ref={addCommentRef}
+                    className={styles.iconBtn}
+                    aria-expanded={lineFormOpen}
+                    onClick={() => setLineFormOpen((v) => !v)}
+                    title="Comment on a line (or point at a line and press +)"
+                  >
+                    Add comment
+                  </button>
+                )}
+                <button
+                  className={styles.iconBtn}
+                  onClick={() => setDiffFullscreen((v) => !v)}
+                  title={diffFullscreen ? 'Exit full screen' : 'Full screen'}
+                >
+                  {diffFullscreen ? <CollapseIcon /> : <ExpandIcon />}
+                </button>
+                <button
+                  className={styles.iconBtn}
+                  onClick={closeDiff}
+                  title="Close diff"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+            {lineFormOpen && model && (
+              <LineForm
+                model={model}
+                onCancel={() => {
+                  setLineFormOpen(false)
+                  focusAddComment()
+                }}
+                onAnchor={(anchor) => {
+                  setLineFormOpen(false)
+                  openDraft(agent.id, selectedFile!, anchor)
+                }}
+              />
+            )}
+            {!useExperimentalViews && (
+              <div className={styles.empty}>Comments on lines are only available in the other diff view.</div>
+            )}
+            {loadingDiff ? (
+              <div className={styles.loading}>Loading diff...</div>
+            ) : fileContents && model ? (
+              useExperimentalViews ? (
+                <FileDiffView
+                  key={selectedFile}
+                  agentId={agent.id}
+                  file={selectedFile!}
+                  model={model}
+                  original={fileContents.original}
+                  modified={fileContents.modified}
+                  language={fileContents.language}
+                  theme={theme}
+                  onClosed={focusAddComment}
+                />
+              ) : (
+                <MonacoDiffViewer
+                  original={fileContents.original}
+                  modified={fileContents.modified}
+                  language={fileContents.language}
+                  theme={theme}
+                  filePath={selectedFile!}
+                />
+              )
+            ) : (
+              <div className={styles.empty}>(unable to load diff)</div>
             )}
           </div>
         )}
-
-        {/* Commit */}
-        {status && allFiles.length > 0 && (
-          <div className={styles.commitSection}>
-            <span className={styles.sectionLabel}>Commit</span>
-            <textarea
-              className={styles.commitInput}
-              value={commitMsg}
-              onChange={(e) => setCommitMsg(e.target.value)}
-              placeholder="Commit message..."
-              rows={2}
-            />
-            <div className={styles.commitActions}>
-              <button
-                className={styles.commitBtn}
-                disabled={!commitMsg.trim() || busy}
-                onClick={() => void handleCommit(false)}
-              >
-                Commit
-              </button>
-              <button
-                className={`${styles.commitBtn} ${styles.commitBtnPrimary}`}
-                disabled={!commitMsg.trim() || busy}
-                onClick={() => void handleCommit(true)}
-              >
-                Commit & Push
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Recent commits */}
-        {commits.length > 0 && (
-          <div className={styles.section}>
-            <span className={styles.sectionLabel}>Recent Commits</span>
-            <div className={styles.commitLog}>
-              {commits.map((c) => (
-                <div key={c.hash} className={styles.logEntry}>
-                  <span className={styles.logHash}>{c.hash}</span>
-                  <span className={styles.logMessage}>{c.message}</span>
-                  <span className={styles.logDate}>{relativeDate(c.date)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
-
-      {/* Resize handle */}
-      {hasDiff && !diffFullscreen && (
-        <div
-          className={`${styles.resizeHandle} ${isResizing ? styles.resizeActive : ''}`}
-          onPointerDown={handleResizeDown}
-        />
-      )}
-
-      {/* Diff viewer */}
-      {hasDiff && (
-        <div className={styles.diffSide}>
-          <div className={styles.diffHeader}>
-            <span className={styles.sectionLabel}>Diff: {selectedFile}</span>
-            <div className={styles.diffHeaderActions}>
-              <button
-                className={styles.iconBtn}
-                onClick={() => setDiffFullscreen((v) => !v)}
-                title={diffFullscreen ? 'Exit full screen' : 'Full screen'}
-              >
-                {diffFullscreen ? <CollapseIcon /> : <ExpandIcon />}
-              </button>
-              <button
-                className={styles.iconBtn}
-                onClick={() => {
-                  setSelectedFile(null)
-                  setFileContents(null)
-                  setDiffFullscreen(false)
-                  onExpandedChange(false)
-                }}
-                title="Close diff"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-          {loadingDiff ? (
-            <div className={styles.loading}>Loading diff...</div>
-          ) : fileContents ? (
-            useExperimentalViews ? (
-              <PierreDiffViewer
-                original={fileContents.original}
-                modified={fileContents.modified}
-                language={fileContents.language}
-                theme={theme}
-                filePath={selectedFile!}
-              />
-            ) : (
-              <MonacoDiffViewer
-                original={fileContents.original}
-                modified={fileContents.modified}
-                language={fileContents.language}
-                theme={theme}
-                filePath={selectedFile!}
-              />
-            )
-          ) : (
-            <div className={styles.empty}>(unable to load diff)</div>
-          )}
-        </div>
-      )}
+      <ReviewBar
+        agent={agent}
+        session={session}
+        projectDir={projectDir}
+        onSend={onSendToAgent}
+        onOpenFile={(file) => {
+          if (file !== selectedFile) openFile(file)
+        }}
+      />
     </div>
   )
 }

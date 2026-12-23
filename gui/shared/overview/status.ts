@@ -72,13 +72,15 @@ export function mapClaudeRegistryStatus(fields: ClaudeRegistryStatusFields): Der
 
 /**
  * Derives the overview status of an agent. The registry entry is only
- * meaningful for Claude agents; other providers use output activity.
+ * meaningful for Claude agents; `reported` is what Codex or OpenCode said.
+ * Without either, output activity decides.
  */
 export function deriveStatus(
   agent: AgentState,
   activity: AgentActivity,
   registry: ClaudeRegistryStatusFields | null,
-  now: number
+  now: number,
+  reported: DerivedStatus | null = null
 ): DerivedStatus {
   switch (agent.status) {
     case 'starting':
@@ -92,6 +94,7 @@ export function deriveStatus(
         const mapped = mapClaudeRegistryStatus(registry)
         if (mapped) return mapped
       }
+      if (reported) return reported
       const active = now - activity.lastOutputAt < ACTIVE_OUTPUT_WINDOW_MS
       return { status: active ? 'working' : 'idle' }
     }

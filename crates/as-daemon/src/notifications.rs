@@ -3,10 +3,11 @@
 //!
 //! Rules mirrored from Hydra (no cooldown exists there, only de-duplication):
 //! * `AgentWaiting` event (running agent silent for 5 s) -> "Agent Finished" / "<name> is waiting for input".
-//!   Suppressed for Claude agents the Overview tracker matched to a registry entry (the silence
-//!   heuristic fires falsely for busy-but-quiet agents); those get the tracker's notification
-//!   instead: a Claude agent entering `needs-you` -> "Needs you" / "<name> needs permission: Run:
-//!   ls" (`needs_you_body`). Codex, OpenCode and unmatched Claude agents keep the 5 s rule.
+//!   Suppressed for agents whose CLI tells its status (Claude matched to a registry entry, Codex by
+//!   its title, OpenCode by the plugin): the silence heuristic fires falsely for busy-but-quiet
+//!   agents. Those get "Needs you" from the tracker when they enter `needs-you` ("<name> needs
+//!   permission: Run: ls", `needs_you_body`), and Codex and OpenCode get "Agent Finished" when a
+//!   turn ends (`TurnFinished`; Claude keeps its behaviour). Other agents keep the 5 s rule.
 //! * Status change, de-duplicated per agent (same status twice in a row is ignored):
 //!   `idle` -> "Agent Completed" / "<name> has finished", `errored` -> "Agent Error" /
 //!   "<name> encountered an error", `running` -> "Agent Started" / "<name> is now running";
@@ -67,7 +68,7 @@ pub fn needs_you_body(name: &str, reason: Option<WaitingReason>, text: Option<&s
 }
 
 impl NotificationService {
-    /// The agent went quiet while running.
+    /// The agent went quiet while running, or finished a turn it reported.
     pub fn waiting(&self, agent_id: &str, name: &str) -> StudioNotification {
         make(
             NotificationKind::AgentWaiting,
@@ -77,7 +78,7 @@ impl NotificationService {
         )
     }
 
-    /// A Claude agent entered `needs-you` according to the Overview tracker.
+    /// An agent entered `needs-you` according to the Overview tracker.
     pub fn needs_you(
         &self,
         agent_id: &str,

@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import type { GitStatus, GitCommit, ProviderId, ModelId, PanelDisplayMode } from '@shared/types'
+import type { OverviewSession } from '@shared/overview/types'
+import type { ReviewAgent } from './comments/ReviewBar'
 import { ChangesTab } from './ChangesTab'
 import { BranchesTab } from './BranchesTab'
 import { PrReviewTab } from './PrReviewTab'
@@ -20,6 +22,9 @@ interface GitPanelProps {
   defaultModel: ModelId
   onClose: () => void
   displayMode?: PanelDisplayMode
+  agent: ReviewAgent
+  session: OverviewSession | undefined
+  onSendToAgent: (agentId: string, message: string) => Promise<boolean>
 }
 
 export function GitPanel({
@@ -28,10 +33,14 @@ export function GitPanel({
   defaultProvider,
   defaultModel,
   onClose,
-  displayMode = 'overlay'
+  displayMode = 'overlay',
+  agent,
+  session,
+  onSendToAgent
 }: GitPanelProps) {
   const [activeTab, setActiveTab] = useState<GitTab>('changes')
   const [status, setStatus] = useState<GitStatus | null>(null)
+  const [commitMsg, setCommitMsg] = useState('')
   const [commits, setCommits] = useState<GitCommit[]>([])
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
@@ -72,6 +81,11 @@ export function GitPanel({
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  // Another agent starts with no diff open.
+  useEffect(() => {
+    setExpanded(false)
+  }, [agent.id])
 
   const isExpanded = expanded || activeTab === 'pr-review'
 
@@ -176,6 +190,12 @@ export function GitPanel({
 
           {activeTab === 'changes' && (
             <ChangesTab
+              key={agent.id}
+              agent={agent}
+              session={session}
+              onSendToAgent={onSendToAgent}
+              commitMsg={commitMsg}
+              onCommitMsgChange={setCommitMsg}
               projectDir={projectDir}
               theme={theme}
               status={status}

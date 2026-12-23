@@ -31,7 +31,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     (0 when unknown) and an error string; the connection stays open (an oversized/broken frame closes it). `code` is an optional machine-readable error
     code next to an `Err` (today only `max-agents`, a `CreateAgent` refused by `maxAgents`); older peers omit or ignore it.
   * `Request` (P2): `Hello`, `Ping`, `ListAgents`, `GetAgent`, `CreateAgent`, `KillAgent`, `RemoveAgent`,
-    `RestartAgent`, `SendInput` (submit queue), `SendRaw` (bytes), `Resize`, `Broadcast`, `RenameAgent`, `SetModel`,
+    `RestartAgent`, `SendInput` (submit queue; how text is typed per CLI: `agents::submit`), `SendRaw` (bytes), `Resize`, `Broadcast`, `RenameAgent`, `SetModel`,
     `ToggleYolo`, `SetGlobalYolo`, `Subscribe`, `Unsubscribe`, `GetConfig`, `UpdateConfig` (JSON patch), `Preflight`,
     `Status`, `Shutdown { stop_agents }`, `ClientFocus(bool)` (P3),
     `ListSessions(ListSessionsOptions)`, `HideSession { session_id, hidden }`, `ListClaudeProfiles`,
@@ -74,7 +74,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   descendants** (`sysinfo` process table, at most every 10 s, only when tiers 1 and the agent pid did not match: the
   PTY child may be the login shell wrapping `claude`), (3) same cwd and start time within 10 s, when unambiguous.
   Status = registry (`busy|shell` working, `waiting` needs-you with reason `permission prompt|input needed|other`, `idle`)
-  or, without an entry and for Codex/OpenCode, output within 5 s = working else idle; process states give
+  or what Codex / OpenCode report (below); without either, output within 5 s = working else idle; process states give
   starting/finished (exit seen in this run)/failed/not-running (restored or imported, never ran). `quietFor` (working,
   silent >= 5 min) and stale (idle >= 24 h) are flags. A needs-you Claude session also gets `waitingText` from the last
   256 KB of its transcript ("Run: npm test"; cached per agent on file size/mtime/inode). `OverviewSnapshot` is pushed
@@ -98,10 +98,23 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   `send_raw_input`, the path user keystrokes take, and logs agent id, allow/deny and prompt id at info (never the command).
   Not exposed through MCP. Limits: heuristic on an undocumented UI; Codex/OpenCode are not detected; a PTY resized
   mid-dialog can render differently from the user's terminal.
-  **Notifications**: a Claude agent entering needs-you raises "Needs you" / `<name> needs permission: Run: ls`; the 5 s
-  silence notification (`AgentWaiting`) is suppressed for a Claude agent the tracker matched to a registry entry and kept
-  for Codex, OpenCode and unmatched Claude agents (the `AgentWaiting` event itself still goes to the clients for the
-  sidebar flag).
+  **Reported status (`agents::reported`)**: Codex and OpenCode tell their status themselves; the session carries
+  `statusReported` (also true for a Claude registry match; absent without a running process or from an older daemon).
+  * *Codex*: its default terminal title, read from the PTY output: a spinner in front = working, `[ ! ] Action Required` =
+    needs-you (the command it asks about is read from the replayed screen), neither = idle. No setting is passed. A
+    changed status kicks a poll; the blinking title does not. A title that never showed a spinner: silence rule.
+  * *OpenCode* gets the plugin `opencode-status/agent-studio.js` through `OPENCODE_CONFIG_CONTENT` (appended to the
+    user's own value when that is a JSON object, else left alone). The plugin writes
+    `opencode-status/<agentId>.json` (state, text, finished turns, a per-spawn token), read at every poll. A CLI with
+    another plugin API never writes and the silence rule applies.
+  **Usage limit (`agents::usage_limit`, display only)**: `usageLimit { resetsAt, continuesByItself }`. Claude and
+  Codex: read from the replayed visible screen (only when the output changed; Claude: the bottom rows, Codex: the last
+  `■` notice until something follows it or a turn runs). OpenCode: a `retry` status about a usage or rate limit.
+  Nothing is ever typed into the agent.
+  **Notifications**: an agent entering needs-you raises "Needs you" / `<name> needs permission: Run: ls`; the 5 s
+  silence notification (`AgentWaiting`) is suppressed for agents that report (Claude matched in the registry, Codex,
+  OpenCode), and a Codex or OpenCode turn that ends raises "Agent Finished" once (`AgentEvent::TurnFinished`). Other
+  agents keep the silence rule (the `AgentWaiting` event itself still goes to the clients for the sidebar flag).
 * **Usage (P7, `as_core::usage` + `as-daemon::services`)**: one `UsageService` in the daemon, all of it synchronous and run from
   `spawn_blocking` (`usage_loop` calls `tick()` every 5 s: the plan limits are read each time, the logs when due).
   * *Tokens*: `UsageStore` scans `~/.claude*/projects/**/*.jsonl` (also `subagents/`) and `$CODEX_HOME|~/.codex/{sessions,archived_sessions}`
@@ -285,6 +298,11 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
   are fetched again, which respawns the shells of a restarted daemon, and announced), and native pieces (`OpenIn`/`ListOpenTargets`, `FsListDirs`,
   Tauri dialog + opener plugins, web clipboard). The shell stays generic: its only additions are the two plugins and
   `capabilities/default.json` (`dialog:allow-open`, `opener:allow-open-url` for `http(s)`/`mailto`).
+* **Diff review comments** (front end only, `gui/src/components/GitPanel/comments/`, not in Hydra): drafts are kept in memory per agent
+  id. A comment stores the lines it was written on; when the reloaded diff no longer has them at that place it is shown apart as
+  outdated, never under other lines. Sending re-reads the commented files and asks `ListAgents` + `GetOverview` again, then uses the
+  Chat box's `SendInput`. It refuses unless the agent runs and is not `needs-you` or starting, because the final Enter would answer
+  an open dialog. Only what the Overview detects can be refused.
 * **G2b shell additions** (`as_gui::{native, quit, gui_log}`, glue in `shell.rs`; Tauri commands `log_event`, `open_in`, `list_open_targets`,
   `quit_app`, window event `confirm-quit`; all reached from TypeScript through `RawTransport.shell`):
   * *Quit flow.* The main window's `CloseRequested` is held (`prevent_close`), the shell asks the daemon for `Status` (2 s timeout) and `quit::decide_close`
@@ -335,6 +353,7 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 | `usage-cache.json` | usage store: file offsets, hourly buckets, dedupe keys, newest Codex limits (mode 600) |
 | `usage-alerts.json` | usage alerts already sent (key + when it stops mattering) |
 | `claude-status/` | the status line scripts, one `--settings` file per Claude agent, and what Claude Code reported per account (`<key>/<agentId>.json`; user-only, deleted after 8 days) |
+| `opencode-status/` | the OpenCode status plugin and one status file per OpenCode agent |
 | `manager-workspace/` | cwd of the MCP manager agent (`.mcp.json` with the bearer token, `CLAUDE.md`, `.claude/settings.local.json`); rewritten at every daemon start |
 
 ## External files read (never written, except skill toggles and the MCP manager)

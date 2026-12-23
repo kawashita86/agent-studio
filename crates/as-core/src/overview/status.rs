@@ -5,6 +5,7 @@ use super::types::{
     ClaudeRegistryStatusFields, OverviewCounts, OverviewSession, OverviewStatus, WaitingReason,
 };
 use crate::agents::AgentActivity;
+use crate::agents::reported::ReportedStatus;
 use crate::types::{AgentStatus, ProviderId};
 
 /// Output within this window means a non-Claude agent is working.
@@ -18,6 +19,8 @@ pub const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 pub struct DerivedStatus {
     pub status: OverviewStatus,
     pub waiting_reason: Option<WaitingReason>,
+    /// The CLI told (registry, title or plugin); not guessed from output or process state.
+    pub reported: bool,
 }
 
 impl DerivedStatus {
@@ -25,6 +28,15 @@ impl DerivedStatus {
         Self {
             status,
             waiting_reason: None,
+            reported: false,
+        }
+    }
+
+    fn told(status: OverviewStatus, waiting_reason: Option<WaitingReason>) -> Self {
+        Self {
+            status,
+            waiting_reason,
+            reported: true,
         }
     }
 }
@@ -70,22 +82,19 @@ pub fn map_claude_registry_status(fields: &ClaudeRegistryStatusFields) -> Option
     } else {
         live.or(background)
     }?;
-    if status != OverviewStatus::NeedsYou {
-        return Some(DerivedStatus::plain(status));
-    }
-    Some(DerivedStatus {
-        status,
-        waiting_reason: Some(map_waiting_for(fields.waiting_for.as_deref())),
-    })
+    let reason = (status == OverviewStatus::NeedsYou)
+        .then(|| map_waiting_for(fields.waiting_for.as_deref()));
+    Some(DerivedStatus::told(status, reason))
 }
 
 /// Derives the overview status of an agent. The registry entry is only meaningful for Claude
-/// agents; other providers use output activity.
+/// agents; `reported` is what Codex or OpenCode said. Without either, output activity decides.
 pub fn derive_status(
     status: AgentStatus,
     provider: ProviderId,
     activity: &AgentActivity,
     registry: Option<&ClaudeRegistryStatusFields>,
+    reported: Option<&ReportedStatus>,
     now: i64,
 ) -> DerivedStatus {
     match status {
@@ -101,6 +110,9 @@ pub fn derive_status(
                 && let Some(mapped) = registry.and_then(map_claude_registry_status)
             {
                 return mapped;
+            }
+            if let Some(said) = reported {
+                return DerivedStatus::told(said.status, said.waiting_reason);
             }
             let active = now - to_ms(activity.last_output_at) < ACTIVE_OUTPUT_WINDOW_MS;
             DerivedStatus::plain(if active {
@@ -186,13 +198,10 @@ mod tests {
         }
     }
     fn plain(s: S) -> Option<DerivedStatus> {
-        Some(DerivedStatus::plain(s))
+        Some(DerivedStatus::told(s, None))
     }
     fn needs(reason: WaitingReason) -> Option<DerivedStatus> {
-        Some(DerivedStatus {
-            status: S::NeedsYou,
-            waiting_reason: Some(reason),
-        })
+        Some(DerivedStatus::told(S::NeedsYou, Some(reason)))
     }
 
     #[test]
@@ -310,7 +319,7 @@ mod tests {
         a: &AgentActivity,
         r: Option<&ClaudeRegistryStatusFields>,
     ) -> DerivedStatus {
-        derive_status(status, provider, a, r, NOW)
+        derive_status(status, provider, a, r, None, NOW)
     }
 
     #[test]
@@ -372,10 +381,7 @@ mod tests {
                 &recent,
                 Some(&fields(Some("waiting"), None, Some("input needed")))
             ),
-            DerivedStatus {
-                status: S::NeedsYou,
-                waiting_reason: Some(WaitingReason::Question)
-            }
+            DerivedStatus::told(S::NeedsYou, Some(WaitingReason::Question))
         );
         assert_eq!(
             derive(
@@ -445,6 +451,43 @@ mod tests {
                 S::Working
             );
         }
+    }
+
+    #[test]
+    fn what_a_cli_reports_wins_over_output_activity() {
+        let recent = activity(1000, None);
+        let said = ReportedStatus {
+            status: S::NeedsYou,
+            waiting_reason: Some(WaitingReason::Permission),
+            waiting_text: None,
+        };
+        let running = |r| {
+            derive_status(
+                AgentStatus::Running,
+                ProviderId::Codex,
+                &recent,
+                None,
+                r,
+                NOW,
+            )
+        };
+        assert_eq!(
+            running(Some(&said)),
+            DerivedStatus::told(S::NeedsYou, Some(WaitingReason::Permission))
+        );
+        assert_eq!(running(None), DerivedStatus::plain(S::Working));
+        // The process state comes first.
+        assert_eq!(
+            derive_status(
+                AgentStatus::Errored,
+                ProviderId::Codex,
+                &recent,
+                None,
+                Some(&said),
+                NOW
+            ),
+            DerivedStatus::plain(S::Failed)
+        );
     }
 
     #[test]

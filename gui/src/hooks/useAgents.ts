@@ -373,7 +373,8 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
     }
   }, [])
 
-  const sendInput = useCallback((agentId: string, input: string) => {
+  /** Resolves to false when the daemon did not take the text. */
+  const sendInput = useCallback((agentId: string, input: string): Promise<boolean> => {
     logEvent({
       level: 'debug',
       event: 'renderer.agent.send-input',
@@ -381,7 +382,13 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
       agentId,
       meta: { inputLength: input.length }
     })
-    window.hydra.sendInput(agentId, input)
+    return Promise.resolve(window.hydra.sendInput(agentId, input)).then(
+      (taken) => taken !== false,
+      (err) => {
+        console.warn('[agents] send input failed', err)
+        return false
+      }
+    )
   }, [])
 
   const sendTerminalInput = useCallback((agentId: string, data: string) => {

@@ -30,6 +30,7 @@ use super::types::{
     AgentDetails, HistoryAgent, HistoryPoint, HistoryResponse, OverviewEvent, OverviewSession,
     OverviewSnapshot, OverviewStatus, PermissionPromptInfo, WaitingReason,
 };
+use crate::agents::reported::LiveReport;
 use crate::agents::{AgentActivity, AgentManager};
 use crate::types::{AgentState, ProviderId};
 
@@ -40,6 +41,10 @@ pub trait OverviewAgentSource: Send {
     /// The permission dialog on the screen of a Claude agent, if any.
     fn permission_prompt(&self, _agent_id: &str) -> Option<PermissionPrompt> {
         None
+    }
+    /// What a running agent's CLI says about itself, and its usage limit.
+    fn live_report(&self, _agent_id: &str) -> LiveReport {
+        LiveReport::default()
     }
 }
 
@@ -52,6 +57,9 @@ impl OverviewAgentSource for AgentManager {
     }
     fn permission_prompt(&self, agent_id: &str) -> Option<PermissionPrompt> {
         AgentManager::permission_prompt(self, agent_id)
+    }
+    fn live_report(&self, agent_id: &str) -> LiveReport {
+        AgentManager::live_report(self, agent_id)
     }
 }
 
@@ -163,6 +171,7 @@ fn session_key(s: &OverviewSession) -> String {
             (s.pid, s.started_at),
             &s.changes,
             s.permission_prompt.as_ref().map(|p| &p.id),
+            (s.status_reported, s.usage_limit),
         )
     )
 }
@@ -315,11 +324,18 @@ impl OverviewTracker {
                     last_exit_code: None,
                 });
             let entry = matches.get(&agent.id).map(|i| &entries[*i]);
+            let running = agent.status == crate::types::AgentStatus::Running;
+            let report = if running {
+                self.deps.agents.live_report(&agent.id)
+            } else {
+                LiveReport::default()
+            };
             let derived = derive_status(
                 agent.status,
                 agent.provider,
                 &activity,
                 entry.map(|e| &e.fields),
+                report.status.as_ref(),
                 now,
             );
             let ended = is_ended(derived.status);
@@ -347,7 +363,7 @@ impl OverviewTracker {
                 .and_then(|e| e.session_id.clone())
                 .or_else(|| agent.session_id.clone());
             let config_dir = entry.map(|e| e.config_dir.clone());
-            let mut waiting_text = None;
+            let mut waiting_text = report.status.and_then(|s| s.waiting_text);
             if derived.status == OverviewStatus::NeedsYou
                 && agent.provider == ProviderId::Claude
                 && let (Some(reader), Some(sid)) =
@@ -420,6 +436,8 @@ impl OverviewTracker {
                 last_output_at,
                 changes,
                 permission_prompt,
+                status_reported: running.then_some(derived.reported),
+                usage_limit: report.usage_limit,
             });
         }
         if let Some(reader) = &mut self.deps.waiting_text {

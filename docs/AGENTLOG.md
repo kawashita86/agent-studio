@@ -651,3 +651,31 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - An `exec` with a here-document (not a pipe) keeps the user's command in the process that a cancel kills.
 - `ts-rs` warns about `#[serde(other)]` / `#[serde(from)]`: implement `Deserialize` by hand for tolerant enums. A new enum value
   breaks older clients' decoding, so add an optional field instead.
+
+## Status of Codex and OpenCode (2026-12-23)
+
+- Codex's **default** title gives the status (`⠋ project`, `[ ! ] Action Required | project`, `project`). Do not pass `-c`
+  settings for it: any `-c` makes 0.179 leave its shared background server and warn in every agent. The spinner also turns
+  while Codex starts: count a turn only after an Enter was sent.
+- First prompts: OpenCode takes about 5 s to start and loses what is typed before its first title; Codex asks "Trust this
+  folder?" and an Enter accepts it. Both are held now (`startup::{TitleGate, TrustGate}`).
+- Codex 0.179 takes an Enter sent 100 ms after typed text as part of a paste (text with line breaks: on 0.130 too, even
+  after 500 ms) and OpenCode can lose long typed text. `agents::submit` sends a bracketed paste when the program switched
+  `?2004` on, else waits longer before Enter. Not Codex on Windows: its console input has no bracketed paste.
+- Codex rejects `--full-auto` and `-q`: YOLO is `--sandbox workspace-write --ask-for-approval on-request`, headless is
+  `codex exec`. OpenCode 1.19.6 has no `-p <prompt> --output-format` either: headless is `opencode run`.
+- OpenCode plugin: Esc on a prompt does send `permission.replied` (reject) / `question.rejected`. Drop pending requests
+  on an idle session, never on a new `busy`. Remove our env variables in the plugin, or a nested `opencode run` writes
+  into the parent's status file.
+- Old Codex can run `npm install -g` from its update prompt: run test CLIs only with a fake HOME and npm prefix.
+
+## `@pierre/diffs` annotations and the gutter "+" (2026-12-23)
+
+- The "+" (`enableGutterUtility` + `onGutterUtilityClick`) is pointer only and lives in the shadow root: give keyboard users
+  another way in.
+- An unchanged line picked in the old column reports `side: 'deletions'` with the **old** number; map it before calling it removed.
+- Annotations in folded unchanged lines are not shown: set `expandUnchanged` then.
+- The annotation slot is created after the child's effects ran: retry `focus()` on the next frames.
+- `renderAnnotation` wrappers are keyed by index: key your own element by id.
+- `SendInput` starts a stopped agent and ends with Enter (which answers an open dialog): check the status before sending text the
+  user did not type at the terminal.

@@ -265,7 +265,8 @@ export function createDaemonTransport(options: DaemonTransportOptions): DaemonTr
     }) as never,
 
     // Agent I/O: input strings become UTF-8 bytes for SendRaw
-    sendInput: ((agentId: string, input: string) => serial(agentId, () => send('send_input', { agent_id: agentId, input }))) as never,
+    sendInput: ((agentId: string, input: string) =>
+      serial(agentId, () => call<boolean>('send_input', { agent_id: agentId, input }, 'flag'))) as never,
     sendRawInput: ((agentId: string, data: string) =>
       serial(agentId, () => send('send_raw', { agent_id: agentId, data: bytesToBase64(utf8Bytes(data)) }))) as never,
     resizeAgent: ((agentId: string, cols: number, rows: number) =>

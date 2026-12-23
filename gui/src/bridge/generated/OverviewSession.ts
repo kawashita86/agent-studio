@@ -3,6 +3,7 @@ import type { AgentChanges } from "./AgentChanges";
 import type { OverviewStatus } from "./OverviewStatus";
 import type { PermissionPromptInfo } from "./PermissionPromptInfo";
 import type { ProviderId } from "./ProviderId";
+import type { UsageLimit } from "./UsageLimit";
 import type { WaitingReason } from "./WaitingReason";
 
 export type OverviewSession = { agentId: string, name: string, provider: ProviderId, model: string, projectDir: string, worktreeBranch: string | null, 
@@ -51,4 +52,13 @@ changes?: AgentChanges | null,
  * The permission dialog a Claude agent shows on its screen, when one was found (only for
  * agents that need the user for a permission). Absent otherwise: use Jump.
  */
-permissionPrompt?: PermissionPromptInfo | null, };
+permissionPrompt?: PermissionPromptInfo | null, 
+/**
+ * The status came from the CLI itself, not from output silence. Absent from older daemons
+ * and for agents without a running process.
+ */
+statusReported?: boolean | null, 
+/**
+ * Set while the agent is stopped by a usage limit (display only).
+ */
+usageLimit?: UsageLimit | null, };

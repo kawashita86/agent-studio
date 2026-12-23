@@ -8,8 +8,11 @@ pub mod model_detect;
 pub mod output;
 pub mod providers;
 pub mod pty;
+pub mod reported;
 pub mod shell;
 pub mod startup;
+pub mod submit;
+pub mod usage_limit;
 
 pub use manager::{
     AgentActivity, AgentEvent, AgentManager, DiscoverySchedule, ManagerError, ManagerOptions,

@@ -81,7 +81,7 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     getAgentBuffer: ((id: string) => sampleTerminalBuffer(agents.find((a) => a.id === id)?.name ?? id)) as Handler,
 
     // Agent I/O (sends)
-    sendInput: noop,
+    sendInput: () => true,
     sendRawInput: noop,
     resizeAgent: noop,
     broadcast: (() => []) as Handler,
@@ -174,7 +174,7 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     openUpdateDownload: () => ({ ok: false, error: 'Not available yet' }),
 
     // MCP
-    getMcpServerStatus: () => ({ running: false, port: null, error: null, managerWorkspace: null }),
+    getMcpServerStatus: () => ({ running: true, port: 43117, error: null, managerWorkspace: null }),
 
     // Notifications
     dismissNotification: noop,
