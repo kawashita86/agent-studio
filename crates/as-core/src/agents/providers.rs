@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use regex::Regex;
 
+use super::model_detect::strip_ansi;
 use crate::types::{AgentState, ModelId, ProviderId};
 
 pub(crate) const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -234,6 +235,10 @@ async fn read_version(path: &str, command: &str) -> Option<String> {
 async fn run_version(target: &str) -> Option<String> {
     let mut cmd = crate::process::background_tokio_command(target);
     cmd.arg("--version")
+        // Plain text: the version is shown and parsed.
+        .env("NO_COLOR", "1")
+        .env_remove("FORCE_COLOR")
+        .env_remove("CLICOLOR_FORCE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -245,7 +250,9 @@ async fn run_version(target: &str) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let text = strip_ansi(&String::from_utf8_lossy(&output.stdout))
+        .trim()
+        .to_string();
     (!text.is_empty()).then_some(text)
 }
 

@@ -3,6 +3,9 @@
 //! Codex takes keys that arrive fast as a paste, and an Enter shortly after them as part of it;
 //! OpenCode can lose long text typed in one go. Both take a bracketed paste as what it is. Measured
 //! with Codex 0.130.0 and 0.179.0 and OpenCode 1.19.6.
+//!
+//! A program that reads slowly still takes text and Enter as one paste, so the Enter waits for
+//! the text to show on the screen ([`echo_needle`], [`echo_count`]).
 
 use std::time::Duration;
 
@@ -98,6 +101,39 @@ pub fn typed(
     (text.to_string(), delay)
 }
 
+/// Letters and digits of an echo that are looked for on the screen.
+const NEEDLE_CHARS: usize = 10;
+
+/// Only letters and digits: a terminal UI wraps, indents and frames what is typed.
+fn squash(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// What shows that `text` arrived: the end of its last non-empty line. `None` without any letter
+/// or digit there.
+pub fn echo_needle(text: &str) -> Option<String> {
+    let line = squash(text.lines().rfind(|l| !l.trim().is_empty())?);
+    let skip = line.chars().count().saturating_sub(NEEDLE_CHARS);
+    Some(line.chars().skip(skip).collect()).filter(|n: &String| !n.is_empty())
+}
+
+/// How often `screen` shows the typed text: the needle, or the placeholder a CLI draws for a
+/// paste. An echo is a count higher than before the typing.
+pub fn echo_count(screen: &str, needle: &str) -> usize {
+    let screen = squash(screen);
+    let numbered = screen
+        .match_indices("pasted")
+        .filter(|(at, m)| screen[at + m.len()..].starts_with(|c: char| c.is_ascii_digit()))
+        .count();
+    screen.matches(needle).count()
+        + screen.matches("pastedtext").count()
+        + screen.matches("pastedcontent").count()
+        + numbered
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +176,41 @@ mod tests {
         assert_eq!(delay("hi"), CODEX_LINE_DELAY);
         assert_eq!(delay("a\nb"), CODEX_TEXT_DELAY);
         assert_eq!(delay(&"x".repeat(SHORT_LINE_BYTES + 1)), CODEX_TEXT_DELAY);
+    }
+
+    #[test]
+    fn the_needle_is_the_end_of_the_last_line() {
+        assert_eq!(echo_needle("do it").as_deref(), Some("doit"));
+        assert_eq!(
+            echo_needle("first\nFix the Login-Bug, please!\n\n  ").as_deref(),
+            Some("nbugplease")
+        );
+        assert_eq!(
+            echo_needle("caf\u{e9} \u{c9}T\u{c9}").as_deref(),
+            Some("caf\u{e9}\u{e9}t\u{e9}")
+        );
+        for nothing in ["", "  \n ", "?!", "text\n---"] {
+            assert_eq!(echo_needle(nothing), None, "{nothing:?}");
+        }
+    }
+
+    #[test]
+    fn counts_wrapped_and_framed_echoes_and_paste_placeholders() {
+        let needle = "loginbugx1";
+        assert_eq!(
+            echo_count("> fix the login \u{2502}\n\u{2502}  bug x1", needle),
+            1
+        );
+        assert_eq!(echo_count("LOGIN BUG X1 ... login bug x1", needle), 2);
+        assert_eq!(echo_count("nothing here", needle), 0);
+        for placeholder in [
+            "[Pasted text #1 +3 lines]",
+            "[Pasted Content 1024 chars]",
+            "[Pasted ~3 lines]",
+        ] {
+            assert_eq!(echo_count(placeholder, needle), 1, "{placeholder}");
+        }
+        assert_eq!(echo_count("I pasted it", needle), 0);
     }
 
     #[test]

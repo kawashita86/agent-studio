@@ -9,11 +9,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::Mutex;
 
+use super::model_detect::strip_ansi;
 use super::providers::VERSION_TIMEOUT;
 
-/// The major number of `1.19.6` (1.x) or `opencode v2.6.7` (2.x).
+/// The major number of `1.19.6` (1.x) or `opencode v2.6.7` (2.x), which may be coloured.
 pub fn opencode_major(version: &str) -> Option<u32> {
-    version.split_whitespace().find_map(|word| {
+    strip_ansi(version).split_whitespace().find_map(|word| {
         let (major, _) = word.strip_prefix('v').unwrap_or(word).split_once('.')?;
         major.parse().ok()
     })
@@ -73,6 +74,10 @@ fn run_version(program: &Path, env: &HashMap<String, String>, timeout: Duration)
         .arg("--version")
         // The npm shim needs the agents' PATH to find `node`.
         .envs(env)
+        // Plain text, whatever the agents' environment asks for.
+        .env("NO_COLOR", "1")
+        .env_remove("FORCE_COLOR")
+        .env_remove("CLICOLOR_FORCE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -104,6 +109,8 @@ mod tests {
         assert_eq!(opencode_major("1.19.6"), Some(1));
         assert_eq!(opencode_major("opencode v2.6.7\n"), Some(2));
         assert_eq!(opencode_major("v3.0.0-beta.1"), Some(3));
+        let coloured = "\x1b[1mopencode\x1b[0m \x1b[2mv\x1b[0m\x1b[1m2.6.7\x1b[0m";
+        assert_eq!(opencode_major(coloured), Some(2));
         for unknown in ["", "opencode", "opencode next", "x.y"] {
             assert_eq!(opencode_major(unknown), None, "{unknown}");
         }

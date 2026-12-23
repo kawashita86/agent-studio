@@ -695,3 +695,15 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
   take a minute, and 1.19.6 ignores an Enter 0.5 s after its title.
 - An app opened by the Windows Installer inherits Redirection Trust: error 448 on user-made junctions, in all children.
 - Two Codex agents started at once in a brand-new `CODEX_HOME` can fail on its background server; start them apart in tests.
+
+## Second Windows test: slow computers (2026-12-23)
+
+- Never let a timeout decide that a CLI is ready when an Enter could accept something: Codex took over 20 s to set its title, the
+  prompt went out and its Enter accepted the administrator sandbox. Look at the replayed screen before the text and the Enter.
+- Fixed pauses between text and Enter fail on a busy computer: wait for the echo.
+- OpenCode 2.x sets its title before its models are loaded. It then shows, for seconds, no model, `No provider selected`,
+  `m2 (unavailable)` or **its free hosted model**, and a prompt sent then goes there.
+- `ESC[6n` must have one answerer: on Windows the daemon answers and removes the query. A second answer became `C/rename`.
+- `FORCE_COLOR` colours even `--version`: strip escapes before parsing.
+- To reproduce a slow computer: SIGSTOP / SIGCONT the CLI's processes (5 to 30 % running), and a stand-in CLI that draws the
+  screens of the report on its timeline and logs every key with the screen it hit.

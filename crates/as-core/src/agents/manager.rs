@@ -12,8 +12,8 @@
 //!
 //! Sessions (P4): after a spawn the manager asks the [`SessionLocator`] for the provider session id on
 //! a backoff schedule ([`DiscoverySchedule`]); [`AgentManager::import_sessions`] adds catalog sessions
-//! as idle agents without a process. Claude's startup input (`/rename`, initial prompt) is held back
-//! while its "trust this folder" dialog is on screen (see `agents::startup`).
+//! as idle agents without a process. Input (`/rename`, initial prompt, messages) is held back until
+//! the CLI is ready and while it asks something (see `agents::startup`).
 //!
 //! Worktree mode (F4): `create` with `WorkMode::Worktree` first makes a `git worktree` on branch
 //! `studio/<slug>-<id>` under `<repo>/.worktrees/` and runs the agent there (its `project_dir` is the
@@ -43,13 +43,15 @@ use super::reported::codex::{self, CodexTitle};
 use super::reported::opencode::{self, OpencodeStatus, Report, StatusFile};
 use super::reported::{LiveReport, ReportedStatus};
 use super::shell::{ShellConfig, SpawnSpec, wrap_with_shell_current};
-use super::startup::{GateState, Screen, StartupOptions, TitleGate, TrustGate};
+use super::startup::{
+    GateState, Screen, ShownModel, StartupOptions, TitleGate, TrustGate, shown_model,
+};
 use super::submit::{self, PasteMode};
 use super::usage_limit::{self, ScreenLimit};
 use crate::overview::permission_prompt::{
     PermissionPrompt, RENDER_TAIL_BYTES, detect_in_output, render_rows,
 };
-use crate::overview::{OverviewStatus, UsageLimit};
+use crate::overview::{OverviewStatus, UsageLimit, WaitingReason};
 use crate::sessions::SessionSummary;
 use crate::types::{
     AgentConfig, AgentState, AgentStatus, CreateAgentPayload, MAX_CONCURRENT_AGENTS_HARD_LIMIT,
@@ -326,10 +328,15 @@ struct Run {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     control: Box<dyn PtyControl>,
     alt_filter: AltScreenFilter,
-    /// Claude and Codex: holds input while a dialog is up (Codex: until its title is set).
+    /// Claude and Codex: holds input until the CLI is ready and while a dialog is up.
     gate: Option<TrustGate>,
     /// OpenCode: holds the startup input until its window is up.
     title_gate: Option<TitleGate>,
+    /// OpenCode: until a message was submitted or the user pressed Enter, the model it shows is
+    /// compared with the chosen one.
+    check_model: bool,
+    /// It shows its hosted model instead: input is held, the user has to look.
+    wrong_model: bool,
     reporter: Reporter,
     screen: ScreenCache,
     paste_mode: PasteMode,
@@ -452,6 +459,18 @@ enum GateOutcome {
     Expired,
 }
 
+/// What is typed with [`Shared::submit`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Input {
+    /// The first prompt or a message.
+    Text,
+    /// `/rename <name>`: one Enter, and no hint of what the session is about.
+    Command,
+}
+
+/// How often a question may come up between the text and its Enter before giving up.
+const MAX_ENTER_HOLDS: u32 = 3;
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum SpawnOutcome {
     Spawned,
@@ -485,7 +504,7 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Must a message wait for the startup gate: a dialog is up, or the CLI is still starting?
+/// Must a message wait for the startup gate: the startup is not over yet?
 fn message_waits(run: &Run) -> bool {
     run.title_gate.is_some() || run.gate.as_ref().is_some_and(TrustGate::blocks_messages)
 }
@@ -501,6 +520,11 @@ fn note_message(m: &mut Managed, input: &str) {
 /// Tell the startup gate of `m`'s process that the user sent it `data`.
 fn note_user_input(m: &mut Managed, data: &[u8]) {
     let Some(run) = m.run.as_mut() else { return };
+    if data.contains(&b'\r') {
+        // The user works in the terminal: the model shown is their choice.
+        run.check_model = false;
+        run.wrong_model = false;
+    }
     let at_dialog = run.gate.as_ref().is_some_and(TrustGate::holding);
     if let Some(gate) = run.gate.as_mut() {
         gate.on_user_input(data, now_ms());
@@ -833,6 +857,8 @@ impl Shared {
             },
             title_gate: (m.state.provider == ProviderId::Opencode)
                 .then(|| TitleGate::opencode(now_ms())),
+            check_model: true,
+            wrong_model: false,
             reporter,
             screen: ScreenCache::default(),
             paste_mode: PasteMode::default(),
@@ -879,7 +905,7 @@ impl Shared {
             if let Some(gate) = m.run.as_mut().and_then(|r| r.gate.as_mut()) {
                 gate.expect_startup();
             }
-            self.spawn_startup(&id, run_id, m.input_lock.clone(), writer, steps);
+            self.spawn_startup(&id, run_id, m.input_lock.clone(), writer, steps, true);
         }
         if self.locator.enabled()
             && !m.imported
@@ -942,7 +968,8 @@ impl Shared {
 
     // ── startup input (held while a CLI shows a dialog) ─────────────────────
 
-    /// Write the steps once the gate allows. The agent's input lock is held throughout, so that
+    /// Write the steps once the gate allows; `closes` when they are the startup of the process,
+    /// which is over after the last one. The agent's input lock is held throughout, so that
     /// messages sent meanwhile come after them.
     fn spawn_startup(
         self: &Arc<Self>,
@@ -951,6 +978,7 @@ impl Shared {
         lock: Arc<tokio::sync::Mutex<()>>,
         writer: Arc<Mutex<Box<dyn Write + Send>>>,
         steps: Vec<(Duration, StartupStep)>,
+        closes: bool,
     ) {
         let (shared, id) = (self.clone(), id.to_string());
         // Taken here, not in the task: a message queued right after this call must not get first.
@@ -964,31 +992,18 @@ impl Shared {
             let last = steps.len().saturating_sub(1);
             for (n, (delay, step)) in steps.into_iter().enumerate() {
                 tokio::time::sleep_until(t0 + delay).await;
-                match shared.wait_for_gate(&id, run_id).await {
-                    GateOutcome::Go => {}
-                    GateOutcome::Gone => return,
-                    GateOutcome::Expired => {
-                        tracing::warn!(agent = %id, "dialog not answered in time: startup input dropped");
-                        return;
-                    }
-                }
-                if n == last {
-                    shared.close_gate(&id, run_id);
-                }
                 match step {
                     StartupStep::Rename(name) => {
-                        write_pty(&writer, format!("/rename {name}\r").as_bytes());
-                        let cleared = {
-                            let mut inner = shared.inner.lock();
-                            inner.idx(&id).is_some_and(|idx| {
-                                let m = &mut inner.agents[idx];
-                                let ours = m.run.as_ref().is_some_and(|r| r.run_id == run_id);
-                                ours && std::mem::take(&mut m.rename_pending)
-                            })
-                        };
-                        if cleared {
-                            // Persist the cleared flag.
-                            shared.emit(AgentEvent::Changed);
+                        let command = format!("/rename {name}");
+                        if !shared
+                            .submit(&id, run_id, &writer, &command, Input::Command)
+                            .await
+                        {
+                            return;
+                        }
+                        shared.rename_written(&id, run_id, &name);
+                        if closes && n == last {
+                            shared.close_gate(&id, run_id);
                         }
                         // What follows too soon is read as one paste with the command.
                         tokio::time::sleep(shared.startup.rename_gap).await;
@@ -1000,11 +1015,35 @@ impl Shared {
                                 mark_submitted(&mut inner.agents[idx]);
                             }
                         }
-                        shared.submit(&id, run_id, &writer, &text).await;
+                        if !shared
+                            .submit(&id, run_id, &writer, &text, Input::Text)
+                            .await
+                        {
+                            return;
+                        }
+                        if closes && n == last {
+                            shared.close_gate(&id, run_id);
+                        }
                     }
                 }
             }
         });
+    }
+
+    /// `/rename name` was submitted: nothing is pending, unless the agent was renamed again.
+    fn rename_written(&self, id: &str, run_id: u64, name: &str) {
+        let cleared = {
+            let mut inner = self.inner.lock();
+            inner.idx(id).is_some_and(|idx| {
+                let m = &mut inner.agents[idx];
+                let ours = m.run.as_ref().is_some_and(|r| r.run_id == run_id);
+                ours && m.state.name.trim() == name && std::mem::take(&mut m.rename_pending)
+            })
+        };
+        if cleared {
+            // Persist the cleared flag.
+            self.emit(AgentEvent::Changed);
+        }
     }
 
     fn close_gate(&self, id: &str, run_id: u64) {
@@ -1053,44 +1092,114 @@ impl Shared {
         });
     }
 
-    /// End a progress screen (Codex setting up its sandbox) that is no longer on the agent's
-    /// screen. Its running clock and the window title say nothing, so the screen is replayed, at
-    /// most once per [`StartupOptions::progress_check`]. The lock is not held meanwhile.
-    fn check_progress(&self, id: &str) {
-        let (run_id, tail, cols, rows) = {
+    /// The screen of the process, replayed from its output. The lock is not held meanwhile.
+    fn replay(&self, id: &str, run_id: u64) -> Option<String> {
+        let (tail, cols, rows) = {
+            let inner = self.inner.lock();
+            let m = &inner.agents[inner.idx(id)?];
+            m.run.as_ref().filter(|r| r.run_id == run_id)?;
+            (m.output.tail_vec(RENDER_TAIL_BYTES), m.cols, m.rows)
+        };
+        Some(render_rows(&tail, cols, rows).join("\n"))
+    }
+
+    /// Show the gate the screen of the process. `Some(true)`: nothing may be written now.
+    fn feed_screen(&self, id: &str, run_id: u64) -> Option<bool> {
+        let screen = self.replay(id, run_id)?;
+        let mut inner = self.inner.lock();
+        let idx = inner.idx(id)?;
+        let run = inner.agents[idx]
+            .run
+            .as_mut()
+            .filter(|r| r.run_id == run_id)?;
+        let Some(gate) = run.gate.as_mut() else {
+            return Some(false);
+        };
+        let was = gate.waiting_on();
+        gate.on_screen(&screen, now_ms());
+        if gate.waiting_on() != was {
+            tracing::info!(agent = %id, waiting_on = ?gate.waiting_on(), "startup screen changed");
+            self.emit(AgentEvent::Reported {
+                agent_id: id.to_string(),
+            });
+        }
+        Some(gate.blocked())
+    }
+
+    /// [`Self::feed_screen`] with a fresh replay, unless the startup is over (an agent that
+    /// prints the words of a dialog then is not held). `None`: the process is gone.
+    fn look(&self, id: &str, run_id: u64) -> Option<bool> {
+        let open = {
+            let inner = self.inner.lock();
+            let run = inner.agents[inner.idx(id)?].run.as_ref()?;
+            if run.run_id != run_id {
+                return None;
+            }
+            if run.title_gate.is_some() && run.check_model {
+                drop(inner);
+                return self.look_at_model(id, run_id);
+            }
+            run.gate.as_ref().is_some_and(|g| !g.is_closed())
+        };
+        if open {
+            self.feed_screen(id, run_id)
+        } else {
+            Some(false)
+        }
+    }
+
+    /// [`Self::look`] for a starting OpenCode: may a prompt go to the model it shows?
+    fn look_at_model(&self, id: &str, run_id: u64) -> Option<bool> {
+        let screen = self.replay(id, run_id)?;
+        let mut inner = self.inner.lock();
+        let idx = inner.idx(id)?;
+        let m = &mut inner.agents[idx];
+        let chosen = m.state.model.trim();
+        let run = m.run.as_mut().filter(|r| r.run_id == run_id)?;
+        // The user may have pressed Enter meanwhile.
+        if !run.check_model {
+            return Some(false);
+        }
+        let shown = shown_model(&screen, chosen);
+        let ok = run
+            .title_gate
+            .as_ref()
+            .is_none_or(|g| g.model_ok(shown, chosen, now_ms(), &self.startup));
+        let wrong = shown == ShownModel::Hosted && !chosen.is_empty();
+        if run.wrong_model != wrong {
+            run.wrong_model = wrong;
+            tracing::info!(agent = %id, wrong, "OpenCode shows its hosted model instead of the chosen one");
+            self.emit(AgentEvent::Reported {
+                agent_id: id.to_string(),
+            });
+        }
+        Some(!ok)
+    }
+
+    /// The periodic look at the screen, when the gate asks for one: ends a progress screen or
+    /// Codex's loading, and judges a CLI that sets no title. At most once per
+    /// [`StartupOptions::progress_check`].
+    fn check_screen(&self, id: &str) {
+        let due = {
             let mut inner = self.inner.lock();
             let Some(idx) = inner.idx(id) else { return };
-            let m = &mut inner.agents[idx];
-            let Some(run) = m.run.as_mut() else { return };
-            let due = run
-                .gate
-                .as_mut()
-                .is_some_and(|g| g.progress_check_due(now_ms(), &self.startup));
-            if !due {
+            let Some(run) = inner.agents[idx].run.as_mut() else {
                 return;
-            }
-            (
-                run.run_id,
-                m.output.tail_vec(RENDER_TAIL_BYTES),
-                m.cols,
-                m.rows,
-            )
+            };
+            run.gate
+                .as_mut()
+                .is_some_and(|g| g.screen_check_due(now_ms(), &self.startup))
+                .then_some(run.run_id)
         };
-        let screen = render_rows(&tail, cols, rows).join("\n");
-        let mut inner = self.inner.lock();
-        if let Some(idx) = inner.idx(id)
-            && let Some(run) = inner.agents[idx].run.as_mut()
-            && run.run_id == run_id
-            && let Some(gate) = run.gate.as_mut()
-        {
-            gate.on_progress_screen(&screen, now_ms());
+        if let Some(run_id) = due {
+            self.feed_screen(id, run_id);
         }
     }
 
     /// Wait until the startup input of this run may be written.
     async fn wait_for_gate(&self, id: &str, run_id: u64) -> GateOutcome {
         loop {
-            self.check_progress(id);
+            self.check_screen(id);
             let state = {
                 let inner = self.inner.lock();
                 let run = inner
@@ -1205,14 +1314,6 @@ impl Shared {
         );
     }
 
-    fn run_is_current(&self, id: &str, run_id: u64) -> bool {
-        let inner = self.inner.lock();
-        inner
-            .idx(id)
-            .and_then(|i| inner.agents[i].run.as_ref())
-            .is_some_and(|r| r.run_id == run_id)
-    }
-
     fn ensure_process(self: &Arc<Self>, inner: &mut Inner, idx: usize) -> bool {
         if inner.agents[idx].run.is_some() {
             return true;
@@ -1238,74 +1339,168 @@ impl Shared {
         let shared = self.clone();
         self.handle.spawn(async move {
             let _turn = lock.lock().await;
-            let blocked = {
-                let inner = shared.inner.lock();
-                inner
-                    .idx(&id)
-                    .and_then(|i| inner.agents[i].run.as_ref())
-                    .is_some_and(message_waits)
-            };
-            if blocked {
-                match shared.wait_for_gate(&id, run_id).await {
-                    GateOutcome::Go => {}
-                    GateOutcome::Gone => return,
-                    GateOutcome::Expired => {
-                        tracing::warn!(agent = %id, "dialog not answered in time: message dropped");
-                        return;
-                    }
-                }
-            }
-            shared.submit(&id, run_id, &writer, &input).await;
+            shared
+                .submit(&id, run_id, &writer, &input, Input::Text)
+                .await;
         });
         true
     }
 
-    /// Type `input` and Enter. The caller holds the agent's input lock.
+    /// Wait until the gate allows and the screen agrees. False (and logged, unless the process
+    /// is gone): write nothing.
+    async fn wait_until_clear(&self, id: &str, run_id: u64) -> bool {
+        // The gate has its own limit; this one is for a wrong model.
+        let mut deadline = None;
+        loop {
+            match self.wait_for_gate(id, run_id).await {
+                GateOutcome::Go => {}
+                GateOutcome::Gone => return false,
+                GateOutcome::Expired => {
+                    tracing::warn!(agent = %id, "not ready or dialog not answered in time: input dropped");
+                    return false;
+                }
+            }
+            match self.look(id, run_id) {
+                None => return false,
+                Some(false) => return true,
+                Some(true) => {
+                    let now = tokio::time::Instant::now();
+                    if now >= *deadline.get_or_insert(now + self.startup.trust_timeout) {
+                        tracing::warn!(agent = %id, "still not ready: input dropped");
+                        return false;
+                    }
+                    tokio::time::sleep(self.startup.poll).await;
+                }
+            }
+        }
+    }
+
+    /// Wait until the screen shows the typed text once more than `before`, at most
+    /// [`StartupOptions::echo_timeout`]. True when a question came up instead: the text may be
+    /// gone with it.
+    async fn wait_for_echo(&self, id: &str, run_id: u64, needle: &str, before: usize) -> bool {
+        let deadline = tokio::time::Instant::now() + self.startup.echo_timeout;
+        let mut replayed = None;
+        loop {
+            let pushed = {
+                let inner = self.inner.lock();
+                let Some(m) = inner.idx(id).map(|i| &inner.agents[i]) else {
+                    return false;
+                };
+                let Some(run) = m.run.as_ref().filter(|r| r.run_id == run_id) else {
+                    return false;
+                };
+                if run.gate.as_ref().is_some_and(TrustGate::blocked) {
+                    return true;
+                }
+                m.output.total_pushed()
+            };
+            if replayed != Some(pushed) {
+                replayed = Some(pushed);
+                match self.replay(id, run_id) {
+                    Some(screen) if submit::echo_count(&screen, needle) <= before => {}
+                    _ => return false,
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(self.startup.poll).await;
+        }
+    }
+
+    /// Type `input`, wait until it shows, then Enter; nothing while the gate sees a question.
+    /// The caller holds the agent's input lock. True once the Enter is written.
     async fn submit(
         &self,
         id: &str,
         run_id: u64,
         writer: &Arc<Mutex<Box<dyn Write + Send>>>,
         input: &str,
-    ) {
-        if !self.run_is_current(id, run_id) {
-            return;
-        }
-        let hint = input.trim();
-        let mut paste_mode = false;
-        let mut provider = ProviderId::Claude;
-        {
-            let mut inner = self.inner.lock();
-            if let Some(i) = inner.idx(id) {
+        kind: Input,
+    ) -> bool {
+        let needle = submit::echo_needle(input);
+        let mut holds = 0;
+        'typing: loop {
+            if !self.wait_until_clear(id, run_id).await {
+                return false;
+            }
+            let shown = |needle: &str| {
+                self.replay(id, run_id)
+                    .map_or(0, |s| submit::echo_count(&s, needle))
+            };
+            let before = needle.as_deref().map_or(0, shown);
+            let (provider, paste_mode) = {
+                let mut inner = self.inner.lock();
+                let Some(i) = inner.idx(id) else { return false };
                 let m = &mut inner.agents[i];
-                provider = m.state.provider;
-                if let Some(run) = m.run.as_mut() {
-                    paste_mode = run.paste_mode.on();
-                    // Also the first prompt, which is not user input.
+                let Some(run) = m.run.as_mut().filter(|r| r.run_id == run_id) else {
+                    return false;
+                };
+                let paste_mode = run.paste_mode.on();
+                if let Some(gate) = run.gate.as_mut() {
+                    gate.typing(input);
+                }
+                let hint = input.trim();
+                if kind == Input::Text && !hint.is_empty() && m.state.session_id.is_none() {
+                    m.latest_user_prompt =
+                        Some(hint.chars().take(SESSION_HINT_MAX_LENGTH).collect());
+                }
+                (m.state.provider, paste_mode)
+            };
+            let (typed, delay) = submit::typed(provider, input, paste_mode, cfg!(windows));
+            write_pty(writer, typed.as_bytes());
+            let mut asked = match &needle {
+                Some(needle) => self.wait_for_echo(id, run_id, needle, before).await,
+                None => false,
+            };
+            if !asked {
+                tokio::time::sleep(delay).await;
+            }
+
+            loop {
+                match self.look(id, run_id) {
+                    None => return false,
+                    Some(false) if !asked => break,
+                    Some(_) => asked = false,
+                }
+                holds += 1;
+                if holds > MAX_ENTER_HOLDS {
+                    tracing::warn!(agent = %id, "questions keep coming up: input not submitted");
+                    return false;
+                }
+                tracing::info!(agent = %id, "a question came up before Enter: holding it");
+                if !self.wait_until_clear(id, run_id).await {
+                    return false;
+                }
+                // The text is gone with the question: type it again.
+                if needle.as_deref().map_or(0, shown) <= before {
+                    continue 'typing;
+                }
+            }
+
+            {
+                // Also the first prompt, which is not user input: a turn starts.
+                let mut inner = self.inner.lock();
+                if let Some(i) = inner.idx(id)
+                    && let Some(run) = inner.agents[i].run.as_mut()
+                    && run.run_id == run_id
+                {
+                    run.check_model = false;
                     if let Reporter::Codex(title) = &mut run.reporter {
                         title.on_user_input(b"\r");
                     }
                 }
-                if !hint.is_empty() && m.state.session_id.is_none() {
-                    m.latest_user_prompt =
-                        Some(hint.chars().take(SESSION_HINT_MAX_LENGTH).collect());
-                }
-            }
-        }
-        let (typed, delay) = submit::typed(provider, input, paste_mode, cfg!(windows));
-        write_pty(writer, typed.as_bytes());
-        tokio::time::sleep(delay).await;
-        if !self.run_is_current(id, run_id) {
-            return;
-        }
-        write_pty(writer, b"\r");
-        // Claude shows long/pasted input as "[Pasted text ...]" and needs a second Enter.
-        if provider == ProviderId::Claude {
-            tokio::time::sleep(INPUT_SUBMIT_DELAY).await;
-            if !self.run_is_current(id, run_id) {
-                return;
             }
             write_pty(writer, b"\r");
+            // Claude shows long/pasted input as "[Pasted text ...]" and needs a second Enter.
+            if provider == ProviderId::Claude && kind == Input::Text {
+                tokio::time::sleep(INPUT_SUBMIT_DELAY).await;
+                if self.look(id, run_id) == Some(false) {
+                    write_pty(writer, b"\r");
+                }
+            }
+            return true;
         }
     }
 
@@ -1650,10 +1845,13 @@ impl AgentManager {
                     .as_ref()
                     .map(|r| (r.run_id, r.writer.clone()));
                 if let Some((run_id, writer)) = run_id {
+                    let lock = inner.agents[idx].input_lock.clone();
                     let (shared, id) = (shared.clone(), id.to_string());
                     shared.handle.clone().spawn(async move {
                         tokio::time::sleep(IDLE_RESTART_WAKE_DELAY).await;
-                        if shared.run_is_current(&id, run_id) {
+                        // In turn with messages, and never an answer to a startup question.
+                        let _turn = lock.lock().await;
+                        if shared.wait_until_clear(&id, run_id).await {
                             write_pty(&writer, b"\r");
                         }
                     });
@@ -1689,7 +1887,7 @@ impl AgentManager {
             .collect()
     }
 
-    /// Rename; for a running Claude agent also writes `/rename <name>\r`. Empty names are ignored.
+    /// Rename; for a running Claude agent also types `/rename <name>`. Empty names are ignored.
     pub fn rename_agent(&self, id: &str, name: &str) -> Option<AgentState> {
         let mut inner = self.shared.inner.lock();
         let idx = inner.idx(id)?;
@@ -1699,24 +1897,21 @@ impl AgentManager {
             return Some(m.state.clone());
         }
         m.state.name = trimmed.to_string();
-        if m.state.provider == ProviderId::Claude && m.run.is_none() {
-            // No process to write to: the next spawn writes it (see `spawn_locked`).
+        if m.state.provider == ProviderId::Claude {
+            // Pending until written; without a process the next spawn writes it (see
+            // `spawn_locked`).
             m.rename_pending = true;
-        }
-        if m.state.provider == ProviderId::Claude
-            && let Some(run) = &m.run
-        {
-            if run.gate.as_ref().is_some_and(TrustGate::holding) {
-                // Enter would answer the trust dialog ("No, exit" is pre-selected): write it later.
+            if let Some(run) = &m.run {
+                // Typed like a message, in turn with them, and held while the CLI asks something
+                // (Enter would answer it).
                 self.shared.spawn_startup(
                     &m.state.id,
                     run.run_id,
                     m.input_lock.clone(),
                     run.writer.clone(),
                     vec![(Duration::ZERO, StartupStep::Rename(trimmed.to_string()))],
+                    false,
                 );
-            } else {
-                write_pty(&run.writer, format!("/rename {trimmed}\r").as_bytes());
             }
         }
         self.shared.emit_status(m);
@@ -1749,8 +1944,8 @@ impl AgentManager {
 
     // ── input ───────────────────────────────────────────────────────────────
 
-    /// Submit a message: text, a pause, Enter (and for Claude another Enter after 100 ms). How the
-    /// text is typed and how long the pause is: [`submit::typed`].
+    /// Submit a message: text, its echo, a pause, Enter (and for Claude another Enter after
+    /// 100 ms). How the text is typed and how long the pause is: [`submit::typed`].
     /// Inputs to one agent are serialized. Starts the process of a stopped/restored agent
     /// first (lazy spawn, like Hydra). False when the agent is unknown or cannot start.
     pub fn send_input(&self, id: &str, input: &str) -> bool {
@@ -1826,7 +2021,7 @@ impl AgentManager {
             Done,
         }
         let mut report = LiveReport::default();
-        self.shared.check_progress(id);
+        self.shared.check_screen(id);
         let source = {
             let mut inner = self.shared.inner.lock();
             let Some(idx) = inner.idx(id) else {
@@ -1840,6 +2035,14 @@ impl AgentManager {
             };
             if let Some(screen) = run.gate.as_ref().and_then(TrustGate::waiting_on) {
                 report.status = Some(Screen::report(screen));
+                return report;
+            }
+            if run.wrong_model {
+                report.status = Some(ReportedStatus {
+                    status: OverviewStatus::NeedsYou,
+                    waiting_reason: Some(WaitingReason::Other),
+                    waiting_text: Some("Choose the model in the terminal".into()),
+                });
                 return report;
             }
             if let Reporter::Codex(title) = &run.reporter {
@@ -2328,7 +2531,7 @@ impl Default for AgentManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::fake_pty::FakePtyBackend;
+    use crate::agents::fake_pty::{FakePty, FakePtyBackend};
     use pretty_assertions::assert_eq;
 
     type ProfileCalls = Vec<(String, Option<String>, Option<String>)>;
@@ -2339,10 +2542,10 @@ mod tests {
             trust_settle: Duration::from_millis(80),
             trust_timeout: Duration::from_secs(30),
             poll: Duration::from_millis(10),
-            no_output_grace: Duration::from_millis(50),
             title_settle: Duration::from_millis(50),
             title_timeout: Duration::from_millis(500),
             rename_gap: Duration::from_millis(200),
+            echo_timeout: Duration::from_millis(150),
             progress_check: Duration::from_millis(50),
             ..Default::default()
         }
@@ -2383,8 +2586,13 @@ mod tests {
         }
     }
 
+    /// The CLI's main window is up: it sets its title.
+    fn ready(pty: &FakePty) {
+        pty.emit_data(b"\x1b]0;\xe2\x9c\xb3 project\x07");
+    }
+
     async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
-        for _ in 0..600 {
+        for _ in 0..2000 {
             if cond() {
                 return;
             }
@@ -2840,8 +3048,9 @@ mod tests {
         let backend = FakePtyBackend::new();
         let manager = manager_with(&backend);
         let agent = manager.create(unnamed()).await.unwrap();
-        assert!(manager.send_input(&agent.id, "Hi Claude"));
         let pty = backend.ptys()[0].clone();
+        ready(&pty);
+        assert!(manager.send_input(&agent.id, "Hi Claude"));
         wait_for("text", || pty.written() == "Hi Claude").await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
@@ -2903,6 +3112,7 @@ mod tests {
             .unwrap();
         let pty = backend.ptys()[0].clone();
         assert_eq!(pty.written(), "");
+        ready(&pty);
         wait_for("/rename", || pty.written().starts_with("/rename EP\r")).await;
         wait_for("initial prompt (3 s after a rename)", || {
             pty.written().contains("do it")
@@ -2917,11 +3127,17 @@ mod tests {
         let manager = manager_with(&backend);
         let agent = manager.create(payload()).await.unwrap();
         let mut rx = manager.subscribe();
+        let pty = backend.ptys()[0].clone();
+        ready(&pty);
+        wait_for("startup /rename", || pty.written() == "/rename EP\r").await;
         assert_eq!(
             manager.rename_agent(&agent.id, "  New name ").unwrap().name,
             "New name"
         );
-        assert_eq!(backend.ptys()[0].written(), "/rename New name\r");
+        wait_for("/rename", || {
+            pty.written() == "/rename EP\r/rename New name\r"
+        })
+        .await;
         assert_eq!(
             manager.rename_agent(&agent.id, "   ").unwrap().name,
             "New name"
@@ -3087,6 +3303,7 @@ mod tests {
             manager.get(&created.id).unwrap().status,
             AgentStatus::Running
         );
+        ready(&second);
         assert!(manager.send_input(&created.id, "still attached"));
         wait_for("write to new pty", || {
             second.written().starts_with("still attached")
@@ -3435,7 +3652,45 @@ mod tests {
         manager.hydrate_workspace_agents(&[persisted("idle1", "s1", None)]);
         manager.restart("idle1").unwrap();
         let pty = backend.ptys()[0].clone();
-        wait_for("wake enter", || pty.written() == "\r").await;
+        pty.emit_data(b"Do you trust the files in this folder?");
+        tokio::time::sleep(IDLE_RESTART_WAKE_DELAY + Duration::from_millis(250)).await;
+        assert_eq!(pty.written(), "", "it would answer the question");
+        assert!(manager.send_raw_input("idle1", b"\x1b[B"));
+        assert!(manager.send_raw_input("idle1", b"\r"));
+        ready(&pty);
+        wait_for("wake enter", || pty.written() == "\x1b[B\r\r").await;
+    }
+
+    #[tokio::test]
+    async fn opencode_gets_no_prompt_before_it_shows_the_chosen_model() {
+        let backend = FakePtyBackend::new();
+        let manager = AgentManager::with_options(ManagerOptions {
+            backend: Arc::new(backend.clone()),
+            startup: StartupOptions {
+                title_timeout: Duration::from_secs(60),
+                ..fast_startup()
+            },
+            ..Default::default()
+        });
+        let mut p = payload();
+        p.provider = ProviderId::Opencode;
+        p.model = "mock/m2".into();
+        p.initial_prompt = "fix it".into();
+        let id = manager.create(p).await.unwrap().id.clone();
+        let pty = backend.ptys()[0].clone();
+        let needs_you = || {
+            let report = manager.live_report(&id).status;
+            report.is_some_and(|r| r.status == OverviewStatus::NeedsYou)
+        };
+        pty.emit_data(b"\x1b]0;OpenCode\x07\x1b[HBuild \xc2\xb7 No provider selected");
+        tokio::time::sleep(INITIAL_PROMPT_DELAY + Duration::from_millis(200)).await;
+        assert!(!needs_you());
+        pty.emit_data(b"\x1b[HBuild \xc2\xb7 Big Pickle OpenCode    ");
+        wait_for("needs you", needs_you).await;
+        assert_eq!(pty.written(), "", "nobody chose that model");
+        pty.emit_data(b"\x1b[HBuild \xc2\xb7 m2 mock                ");
+        wait_for("the prompt", || pty.written().ends_with("fix it\r")).await;
+        assert!(!needs_you());
     }
 
     #[tokio::test]
@@ -3585,6 +3840,7 @@ mod tests {
             })
             .await
             .unwrap();
+        backend.ptys().iter().for_each(ready);
         let mut sent = manager.broadcast("/tmp/project", "hello all");
         sent.sort();
         let mut expected = vec![a.id.clone(), b.id.clone()];
@@ -4023,7 +4279,7 @@ mod tests {
     // ── trust prompt ────────────────────────────────────────────────────────
 
     const TRUST: &[u8] = b"\x1b[1m Do you trust the files in this folder?\x1b[0m\r\n \x1b[36m\xe2\x9d\xaf 1. Yes, I trust this folder\x1b[0m\r\n   2. No, exit\r\n";
-    const MAIN_UI: &[u8] = b"\x1b[2J\x1b[H Welcome to Claude Code!\r\n > Try \"how does this project work?\"\r\n ? for shortcuts";
+    const MAIN_UI: &[u8] = b"\x1b]0;project\x07\x1b[2J\x1b[H Welcome to Claude Code!\r\n > Try \"how does this project work?\"\r\n ? for shortcuts";
 
     fn named_with_prompt() -> CreateAgentPayload {
         CreateAgentPayload {
@@ -4248,6 +4504,246 @@ mod tests {
         assert_eq!(pty.written(), "");
     }
 
+    // ── readiness and submitting ────────────────────────────────────────────
+
+    const SANDBOX: &[u8] = b"\x1b[2J\x1b[HSet up the Codex agent sandbox.\r\n> 1. Set up default sandbox (requires Administrator permissions)\r\n  2. Use non-admin sandbox\r\n  3. Quit\r\n";
+    const CODEX_LOADING: &[u8] = b"\x1b[2J\x1b[H>_ OpenAI Codex (v0.180.0)\r\n   model:     loading   /model to change\r\n   directory: /tmp/project\r\n\r\n> Ask Codex to do anything\r\n";
+    const CODEX_READY: &[u8] = b"\x1b[2J\x1b[H>_ OpenAI Codex (v0.180.0)\r\n   model:     gpt-5.4   /model to change\r\n   directory: /tmp/project\r\n\r\n> Ask Codex to do anything\r\n";
+
+    /// Fast timing, with these changes.
+    fn manager_timed(
+        backend: &FakePtyBackend,
+        change: impl FnOnce(&mut StartupOptions),
+    ) -> AgentManager {
+        let mut startup = fast_startup();
+        change(&mut startup);
+        AgentManager::with_options(ManagerOptions {
+            backend: Arc::new(backend.clone()),
+            startup,
+            ..Default::default()
+        })
+    }
+
+    async fn create_prompted(
+        manager: &AgentManager,
+        provider: ProviderId,
+        name: &str,
+    ) -> AgentState {
+        manager
+            .create(CreateAgentPayload {
+                provider,
+                name: name.into(),
+                ..named_with_prompt()
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The CLI shows what was typed in its input box.
+    fn echo(pty: &FakePty, text: &str) {
+        pty.emit_data(format!("\x1b[20;1H\x1b[2K> {text}").as_bytes());
+    }
+
+    async fn pause(ms: u64) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+
+    #[tokio::test]
+    async fn a_slow_codex_gets_nothing_while_loading_nor_before_its_sandbox_question() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| {
+            o.title_settle = Duration::from_millis(3000);
+        });
+        let agent = create_prompted(&manager, ProviderId::Codex, "").await;
+        let pty = backend.ptys()[0].clone();
+        pty.emit_data(CODEX_LOADING);
+        // Well past the first prompt's delay and the title timeout.
+        tokio::time::sleep(INITIAL_PROMPT_DELAY + Duration::from_millis(900)).await;
+        assert_eq!(pty.written(), "");
+        ready(&pty);
+        pause(500).await;
+        pty.emit_data(SANDBOX);
+        wait_for("dialog seen", || manager.has_reported_status(&agent.id)).await;
+        pause(4000).await;
+        assert_eq!(pty.written(), "", "Enter would have set up the sandbox");
+        manager.send_raw_input(&agent.id, b"2");
+        pty.emit_data(CODEX_READY);
+        wait_for("prompt", || pty.written() == "2do it\r").await;
+    }
+
+    #[tokio::test]
+    async fn a_question_between_the_text_and_its_enter_holds_the_enter() {
+        for text_survives in [true, false] {
+            let backend = FakePtyBackend::new();
+            let manager = manager_timed(&backend, |o| {
+                o.echo_timeout = Duration::from_secs(20);
+            });
+            let agent = create_prompted(&manager, ProviderId::Codex, "").await;
+            let pty = backend.ptys()[0].clone();
+            ready(&pty);
+            pty.emit_data(CODEX_READY);
+            wait_for("text", || pty.written() == "do it").await;
+            pty.emit_data(SANDBOX);
+            wait_for("dialog seen", || manager.has_reported_status(&agent.id)).await;
+            pause(600).await;
+            assert_eq!(pty.written(), "do it", "no Enter at a question");
+            manager.send_raw_input(&agent.id, b"2");
+            pty.emit_data(CODEX_READY);
+            if text_survives {
+                echo(&pty, "do it");
+                wait_for("Enter", || pty.written() == "do it2\r").await;
+            } else {
+                wait_for("typed again", || pty.written() == "do it2do it").await;
+                echo(&pty, "do it");
+                wait_for("Enter", || pty.written() == "do it2do it\r").await;
+            }
+            let written = pty.written();
+            pause(400).await;
+            assert_eq!(pty.written(), written, "submitted once");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_title_a_ready_screen_gets_the_prompt() {
+        for (provider, screen, submitted) in [
+            (ProviderId::Codex, CODEX_READY, "do it\r"),
+            (
+                ProviderId::Claude,
+                &b"Welcome to Claude Code!\r\n > Try \"how does this project work?\"\r\n ? for shortcuts"[..],
+                "do it\r\r",
+            ),
+        ] {
+            let backend = FakePtyBackend::new();
+            let manager = manager_with(&backend);
+            create_prompted(&manager, provider, "").await;
+            let pty = backend.ptys()[0].clone();
+            // Nothing visible: never ready, however long it takes.
+            pty.emit_data(b"\x1b[?2004l\x1b[2J");
+            tokio::time::sleep(INITIAL_PROMPT_DELAY + Duration::from_millis(900)).await;
+            assert_eq!(pty.written(), "", "{provider:?}");
+            pty.emit_data(screen);
+            wait_for("prompt", || pty.written() == submitted).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn claudes_late_trust_question_is_not_answered() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| {
+            o.title_timeout = Duration::from_secs(30);
+        });
+        let agent = create_prompted(&manager, ProviderId::Claude, "EP").await;
+        let pty = backend.ptys()[0].clone();
+        pty.emit_data(b"Starting Claude Code, checking your configuration and more");
+        tokio::time::sleep(INITIAL_PROMPT_DELAY_AFTER_RENAME + Duration::from_millis(500)).await;
+        assert_eq!(pty.written(), "", "output alone is not ready");
+        pty.emit_data(TRUST);
+        wait_for("dialog seen", || manager.has_reported_status(&agent.id)).await;
+        pause(500).await;
+        assert_eq!(pty.written(), "");
+        manager.send_raw_input(&agent.id, b"\r");
+        pty.emit_data(MAIN_UI);
+        wait_for("prompt", || pty.written() == "\r/rename EP\rdo it\r\r").await;
+    }
+
+    #[tokio::test]
+    async fn enter_waits_for_a_new_echo_or_the_timeout() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| o.echo_timeout = Duration::from_secs(20));
+        let a = manager.create(unnamed()).await.unwrap();
+        let pty = backend.ptys()[0].clone();
+        ready(&pty);
+        // The same words are on the screen already.
+        pty.emit_data(b"\x1b[2J\x1b[Hearlier: run the tests");
+        wait_for("screen", || !manager.get_buffer(&a.id).is_empty()).await;
+        manager.send_input(&a.id, "run the tests");
+        wait_for("text", || pty.written() == "run the tests").await;
+        pty.emit_data(b"\x1b[10;1Hsomething else");
+        pause(500).await;
+        assert_eq!(pty.written(), "run the tests", "no new echo yet");
+        echo(&pty, "run the tests");
+        wait_for("Enter", || pty.written() == "run the tests\r\r").await;
+
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| o.echo_timeout = Duration::from_millis(600));
+        let a = manager.create(unnamed()).await.unwrap();
+        let pty = backend.ptys()[0].clone();
+        ready(&pty);
+        let sent = tokio::time::Instant::now();
+        manager.send_input(&a.id, "hi");
+        wait_for("Enter without an echo", || pty.written() == "hi\r\r").await;
+        assert!(sent.elapsed() >= Duration::from_millis(600));
+    }
+
+    #[tokio::test]
+    async fn rename_and_the_prompt_stay_apart_when_the_echo_is_slow() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| o.echo_timeout = Duration::from_secs(20));
+        create_prompted(&manager, ProviderId::Claude, "EP").await;
+        let pty = backend.ptys()[0].clone();
+        ready(&pty);
+        wait_for("command", || pty.written() == "/rename EP").await;
+        pause(500).await;
+        assert_eq!(pty.written(), "/rename EP");
+        echo(&pty, "/rename EP");
+        wait_for("prompt", || pty.written() == "/rename EP\rdo it").await;
+        pause(500).await;
+        assert_eq!(pty.written(), "/rename EP\rdo it");
+        echo(&pty, "do it");
+        wait_for("Enter", || pty.written() == "/rename EP\rdo it\r\r").await;
+    }
+
+    #[tokio::test]
+    async fn after_the_startup_printed_dialog_words_hold_nothing() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        let agent = create_prompted(&manager, ProviderId::Claude, "").await;
+        let pty = backend.ptys()[0].clone();
+        ready(&pty);
+        wait_for("prompt", || pty.written() == "do it\r\r").await;
+        pty.emit_data(TRUST);
+        wait_for("printed", || !manager.get_buffer(&agent.id).is_empty()).await;
+        manager.send_input(&agent.id, "next");
+        wait_for("message", || pty.written() == "do it\r\rnext\r\r").await;
+        assert!(!manager.has_reported_status(&agent.id));
+    }
+
+    #[tokio::test]
+    async fn typed_dialog_words_are_no_dialog() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| o.echo_timeout = Duration::from_secs(20));
+        let text = "Explain the loading of Do you trust the files";
+        let a = manager
+            .create(CreateAgentPayload {
+                provider: ProviderId::Codex,
+                name: String::new(),
+                initial_prompt: text.into(),
+                ..payload()
+            })
+            .await
+            .unwrap();
+        let pty = backend.ptys()[0].clone();
+        ready(&pty);
+        wait_for("text", || pty.written() == text).await;
+        echo(&pty, text);
+        wait_for("Enter", || pty.written() == format!("{text}\r")).await;
+        let report = manager.live_report(&a.id).status;
+        assert!(report.is_none_or(|r| r.status != OverviewStatus::NeedsYou));
+    }
+
+    #[tokio::test]
+    async fn a_restart_while_waiting_for_the_echo_writes_nothing_more() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| o.echo_timeout = Duration::from_secs(10));
+        let a = create_prompted(&manager, ProviderId::Claude, "").await;
+        let pty = backend.ptys()[0].clone();
+        ready(&pty);
+        wait_for("text", || pty.written() == "do it").await;
+        manager.restart(&a.id);
+        pause(1200).await;
+        assert_eq!(pty.written(), "do it");
+    }
+
     // ── permission prompt answers ───────────────────────────────────────────
 
     const PERMISSION_DIALOG: &[u8] = b"\x1b[2J\x1b[H Bash command\r\n mkdir x\r\n Do you want to proceed?\r\n \xe2\x9d\xaf 1. Yes\r\n   2. No\r\n Esc to cancel";
@@ -4336,6 +4832,7 @@ mod tests {
         let manager = manager_with(&backend);
         manager.create(payload()).await.unwrap();
         let pty = backend.ptys()[0].clone();
+        ready(&pty);
         wait_for("/rename", || pty.written() == "/rename EP\r").await;
     }
 
@@ -4346,6 +4843,7 @@ mod tests {
         manager.hydrate_workspace_agents(&[persisted("a", "sess-1", None)]);
         assert!(manager.send_input("a", "hi"));
         let pty = backend.ptys()[0].clone();
+        ready(&pty);
         tokio::time::sleep(Duration::from_millis(1800)).await;
         assert!(!pty.written().contains("/rename"), "{:?}", pty.written());
         assert!(!manager.export_workspace_agents(false)[0].rename_pending);
@@ -4361,6 +4859,7 @@ mod tests {
         assert!(manager.export_workspace_agents(false)[0].rename_pending);
         assert!(manager.send_input("a", "hi"));
         let pty = backend.ptys()[0].clone();
+        ready(&pty);
         wait_for("/rename New", || pty.written().contains("/rename New\r")).await;
         wait_for("flag cleared", || {
             !manager.export_workspace_agents(false)[0].rename_pending
@@ -4375,6 +4874,7 @@ mod tests {
         .await;
         assert!(manager.send_input("a", "again"));
         let pty2 = backend.ptys()[1].clone();
+        ready(&pty2);
         tokio::time::sleep(Duration::from_millis(1800)).await;
         assert!(!pty2.written().contains("/rename"), "{:?}", pty2.written());
     }
@@ -4390,6 +4890,7 @@ mod tests {
         assert!(exported[0].rename_pending);
         assert!(manager.send_input("a", "hi"));
         let pty = backend.ptys()[0].clone();
+        ready(&pty);
         wait_for("/rename name-a", || {
             pty.written().contains("/rename name-a\r")
         })
@@ -4403,6 +4904,7 @@ mod tests {
         manager.hydrate_workspace_agents(&[persisted("a", "sess-1", None)]);
         let mut rx = manager.subscribe();
         assert!(manager.send_input("a", "hi"));
+        ready(&backend.ptys()[0]);
         wait_for("title adopted", || {
             manager.get("a").unwrap().name == "brand-generator"
         })
@@ -4428,6 +4930,7 @@ mod tests {
         manager.rename_agent("a", "Mine");
         assert!(manager.send_input("a", "hi"));
         let pty = backend.ptys()[0].clone();
+        ready(&pty);
         wait_for("/rename Mine", || pty.written().contains("/rename Mine\r")).await;
         assert_eq!(manager.get("a").unwrap().name, "Mine");
     }
@@ -4464,6 +4967,7 @@ mod tests {
         manager
             .create(CreateAgentPayload {
                 provider: ProviderId::Opencode,
+                model: "mock/m2".into(),
                 initial_prompt: "go".into(),
                 ..payload()
             })
@@ -4473,7 +4977,7 @@ mod tests {
         pty.emit_data(b"loading");
         tokio::time::sleep(INITIAL_PROMPT_DELAY + Duration::from_millis(300)).await;
         assert_eq!(pty.written(), "");
-        pty.emit_data(b"\x1b]0;OpenCode\x07");
+        pty.emit_data(b"\x1b]0;OpenCode\x07\r\nBuild \xc2\xb7 m2 mock\r\n");
         wait_for("prompt written", || pty.written() == "go\r").await;
     }
 
@@ -4589,7 +5093,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn real_pty_accepts_input_resize_and_graceful_kill() {
         let manager = real_manager(
-            "stty -echo; printf '\\033]0;px1\\007'; while read line; do echo \"got:$line\"; done",
+            "printf '\\033]0;px1\\007'; while read line; do echo \"got:$line\"; done",
             "",
         );
         let a = manager
@@ -4601,7 +5105,6 @@ mod tests {
             .await
             .unwrap();
         manager.resize(&a.id, 100, 40);
-        tokio::time::sleep(Duration::from_millis(200)).await; // let `stty -echo` run
         assert!(manager.send_input(&a.id, "ping"));
         for _ in 0..300 {
             if manager.get_recent_output(&a.id, 1000).contains("got:ping") {

@@ -1,7 +1,7 @@
 use super::*;
 
 const PROMPT: &str = "\x1b[1m Do you trust the files in this folder?\x1b[0m\r\n \x1b[36m\u{276f} 1. Yes, I trust this folder\x1b[0m\r\n   2. No, exit\r\n";
-const MAIN_UI: &str = "\x1b[2J\x1b[H\u{256d}\u{2500} Welcome to Claude Code \u{2500}\u{256e}\r\n> Try \"how does this project work?\"\r\n? for shortcuts";
+const MAIN_UI: &str = "\x1b]0;project\x07\x1b[2J\x1b[H\u{256d}\u{2500} Welcome to Claude Code \u{2500}\u{256e}\r\n> Try \"how does this project work?\"\r\n? for shortcuts";
 
 #[test]
 fn recognises_codexs_folder_question() {
@@ -38,19 +38,82 @@ fn recognises_the_dialog_in_its_wordings_and_escape_styles() {
 }
 
 #[test]
-fn without_a_prompt_it_proceeds_once_the_cli_printed_something() {
+fn without_a_prompt_it_proceeds_shortly_after_the_title() {
     let mut g = TrustGate::new(0);
-    assert_eq!(
-        g.poll(1500, &opts()),
-        GateState::Wait,
-        "nothing printed yet"
+    assert_eq!(g.poll(1500, &opts()), GateState::Wait, "nothing printed");
+    g.on_output(
+        b"Loading your configuration, one moment please, thank you",
+        1000,
     );
-    g.on_output(MAIN_UI.as_bytes(), 1000);
-    assert_eq!(g.poll(1500, &opts()), GateState::Proceed);
-    // A silent CLI is written to after the grace period.
-    assert_eq!(TrustGate::new(0).poll(10_000, &opts()), GateState::Proceed);
+    assert_eq!(
+        g.poll(15_000, &opts()),
+        GateState::Wait,
+        "output is not ready"
+    );
+    g.on_output(MAIN_UI.as_bytes(), 2000);
+    assert_eq!(g.poll(3499, &opts()), GateState::Wait);
+    assert_eq!(g.poll(3500, &opts()), GateState::Proceed);
 }
 
+#[test]
+fn a_slow_start_settles_longer_after_the_title() {
+    for (at, settle) in [(2_000, 1_500), (30_000, 6_000), (200_000, 10_000)] {
+        let mut g = TrustGate::codex(0);
+        g.on_output(&title("px1"), at);
+        assert_eq!(g.poll(at + settle - 1, &opts()), GateState::Wait, "{at}");
+        assert_eq!(g.poll(at + settle, &opts()), GateState::Proceed, "{at}");
+    }
+}
+
+#[test]
+fn without_a_title_only_a_clear_screen_is_ready() {
+    let mut g = TrustGate::codex(0);
+    g.expect_startup();
+    // Nothing visible: never ready, and dropped in the end.
+    g.on_output(b"\x1b[?2004h", 100);
+    assert!(!g.screen_check_due(200_000, &opts()));
+    assert_eq!(g.poll(299_999, &opts()), GateState::Wait);
+    assert_eq!(g.poll(300_000, &opts()), GateState::Expired);
+
+    let mut g = TrustGate::codex(0);
+    g.on_output(CODEX_UI.as_bytes(), 1_000);
+    assert!(!g.screen_check_due(20_999, &opts()));
+    assert_eq!(g.poll(30_000, &opts()), GateState::Wait, "time alone");
+    assert!(g.screen_check_due(21_000, &opts()));
+    assert!(!g.screen_check_due(21_500, &opts()));
+    g.on_screen("OpenAI Codex\nmodel: loading", 21_000);
+    assert!(g.blocked());
+    g.on_user_input(b"\r", 21_500);
+    assert_eq!(g.poll(60_000, &opts()), GateState::Wait);
+    assert!(g.screen_check_due(60_000, &opts()));
+    g.on_screen(CODEX_UI, 60_000);
+    assert_eq!(g.poll(60_000, &opts()), GateState::Proceed);
+
+    // Claude has no loading screen, and a word in the text is not one for Codex.
+    for (mut g, screen) in [
+        (TrustGate::new(0), "loading"),
+        (TrustGate::codex(0), "downloading"),
+    ] {
+        g.on_output(MAIN_UI.replace("\x1b]0;project\x07", "").as_bytes(), 0);
+        g.on_screen(screen, 20_000);
+        assert_eq!(g.poll(20_000, &opts()), GateState::Proceed);
+    }
+}
+
+#[test]
+fn a_dialog_on_the_screen_holds_also_when_the_output_did_not_show_it() {
+    let mut g = TrustGate::codex(0);
+    g.on_output(&title("px1"), 100);
+    g.on_screen(SANDBOX_PROMPT, 2_000);
+    assert!(g.holding() && g.blocked());
+    g.on_screen(SANDBOX_PROMPT, 100_000);
+    assert_eq!(g.poll(302_000, &opts()), GateState::Expired);
+    g.on_user_input(b"\r", 302_000);
+    g.on_output(CODEX_UI.as_bytes(), 302_100);
+    // Words left above the UI after the answer are not a new question.
+    g.on_screen(SANDBOX_PROMPT, 302_200);
+    assert!(!g.blocked());
+}
 #[test]
 fn holds_while_the_prompt_is_unanswered_and_expires() {
     let mut g = TrustGate::new(0);
@@ -169,7 +232,8 @@ fn the_api_key_dialog_holds_and_expires_like_the_trust_dialog() {
     // A digit answers it.
     g.on_user_input(b"2", 399_000);
     g.on_output(MAIN_UI.as_bytes(), 400_000);
-    assert_eq!(g.poll(401_500, &opts()), GateState::Proceed);
+    // Such a slow start settles the longest.
+    assert_eq!(g.poll(410_000, &opts()), GateState::Proceed);
 }
 
 const BYPASS_PROMPT: &str = "WARNING: Claude Code running in Bypass Permissions mode\r\n \u{276f} No, exit\r\n   Yes, I accept\r\n";
@@ -247,12 +311,13 @@ fn a_progress_screen_holds_without_an_answer_and_longer() {
     // Its clock and other output prove nothing; the screen does.
     g.on_output(MAIN_UI.as_bytes(), 400_000);
     assert!(g.holding());
-    assert!(g.progress_check_due(400_000, &opts()));
-    assert!(!g.progress_check_due(400_500, &opts()));
-    g.on_progress_screen(SETTING_UP, 400_000);
+    assert!(g.screen_check_due(400_000, &opts()));
+    assert!(!g.screen_check_due(400_500, &opts()));
+    g.on_screen(SETTING_UP, 400_000);
     assert!(g.holding());
     assert_eq!(g.poll(1_299_999, &opts()), GateState::Wait);
-    g.on_progress_screen(CODEX_UI, 500_000);
+    g.on_output(&title("px1"), 450_000);
+    g.on_screen(CODEX_UI, 500_000);
     assert!(!g.holding());
     assert_eq!(g.poll(501_500, &opts()), GateState::Proceed);
 }
@@ -300,7 +365,7 @@ fn codex_waits_for_its_title_and_never_past_a_dialog() {
     // Codex may set its title during the setup.
     g.on_output(&title("px1"), 310_000);
     assert!(g.holding());
-    g.on_progress_screen(CODEX_UI, 320_000);
+    g.on_screen(CODEX_UI, 320_000);
     assert_eq!(g.poll(321_499, &opts()), GateState::Wait);
     assert_eq!(g.poll(321_500, &opts()), GateState::Proceed);
 
@@ -317,7 +382,7 @@ fn codex_waits_for_its_title_and_never_past_a_dialog() {
 }
 
 #[test]
-fn codex_is_ready_with_its_title_or_without_one_after_a_while() {
+fn a_program_path_is_no_title_of_codex_or_claude() {
     let mut g = TrustGate::codex(0);
     g.expect_startup();
     g.on_output(&title("C:\\tools\\codex.exe"), 10);
@@ -326,16 +391,10 @@ fn codex_is_ready_with_its_title_or_without_one_after_a_while() {
     // Its sandbox question may still be drawn after the title.
     assert_eq!(g.poll(7_499, &opts()), GateState::Wait);
     assert_eq!(g.poll(7_500, &opts()), GateState::Proceed);
-
-    let mut g = TrustGate::codex(0);
-    g.on_output(CODEX_UI.as_bytes(), 1_000);
-    assert_eq!(g.poll(20_999, &opts()), GateState::Wait);
-    assert_eq!(g.poll(21_000, &opts()), GateState::Proceed);
 }
-
 #[test]
 fn the_gate_closes_when_startup_is_over() {
-    // Codex: a title; anyone: Enter after output, when nothing is asked.
+    // Codex: a while after its title; anyone: Enter in a ready CLI, when nothing is asked.
     let mut codex = TrustGate::codex(0);
     codex.on_output(&title("px1"), 0);
     codex.on_output(b"x", 10_000);
@@ -346,6 +405,11 @@ fn the_gate_closes_when_startup_is_over() {
         g.on_output(PROMPT.as_bytes(), 10_300);
         assert!(!g.holding());
     }
+    // Output alone is not ready: Enter does not close.
+    let mut g = TrustGate::new(0);
+    g.on_output(b"some output of a CLI that is still starting up", 100);
+    g.on_user_input(b"\r", 200);
+    assert!(!g.is_closed());
     // With startup input to write, only the manager closes it.
     let mut g = TrustGate::new(0);
     g.expect_startup();
@@ -357,6 +421,17 @@ fn the_gate_closes_when_startup_is_over() {
     assert!(!g.holding());
 }
 
+#[test]
+fn the_words_being_typed_are_no_dialog() {
+    let mut g = TrustGate::codex(0);
+    g.typing("why does it say 'trust this folder' while loading?");
+    g.on_output(b"> why does it say 'trust this folder' while loading?", 100);
+    g.on_screen("> why does it say 'trust this folder' while loading?", 200);
+    assert!(!g.blocked());
+    // The real question has other words too.
+    g.on_output(PROMPT.as_bytes(), 300);
+    assert!(g.holding());
+}
 #[test]
 fn program_paths_are_not_titles() {
     for t in [
@@ -405,4 +480,61 @@ fn the_title_fallback_starts_with_something_visible() {
     gate.on_output(MAIN_UI.as_bytes(), 40_000);
     assert_eq!(gate.poll(59_999, &opts()), GateState::Wait);
     assert_eq!(gate.poll(60_000, &opts()), GateState::Proceed);
+}
+
+#[test]
+fn opencode_shows_the_chosen_model() {
+    use ShownModel::{Chosen, Hosted, Unclear};
+    for (screen, chosen, expected) in [
+        ("┃ Ask anything\n┃  Build · m2 mock\n~/x", "mock/m2", Chosen),
+        (
+            "▣ Build · m2 · 1.2s\n┃  Build · m2 mock · high",
+            "mock/m2",
+            Chosen,
+        ),
+        (
+            "Build · Claude Sonnet 4.5 Anthropic",
+            "anthropic/claude-sonnet-4-5-20250929",
+            Chosen,
+        ),
+        ("Build · Claude Sonnet 5 Anthropic", "", Chosen),
+        ("Build · Big Pickle OpenCode", "opencode/big-pickle", Chosen),
+        ("Build · Big Pickle OpenCode", "mock/m2", Hosted),
+        ("Build · Big Pickle OpenCode", "", Hosted),
+        (
+            "Build · Claude Opus 5 Anthropic",
+            "anthropic/claude-sonnet-5",
+            Unclear,
+        ),
+        ("", "mock/m2", Unclear),
+        (
+            "Ask anything... tab agents  ctrl+p commands",
+            "mock/m2",
+            Unclear,
+        ),
+        ("┃  Build · No provider selected", "", Unclear),
+        ("one two · three", "", Unclear),
+        ("┃  Build · m2 (unavailable) mock", "mock/m2", Unclear),
+        // The conversation of a resumed session, before the input box is ready.
+        ("▣ Build · m2 · 343ms", "mock/m2", Unclear),
+        (
+            "▣ Build · m2 · 1m 2.5s\nBuild · No provider selected",
+            "mock/m2",
+            Unclear,
+        ),
+    ] {
+        assert_eq!(shown_model(screen, chosen), expected, "{screen} / {chosen}");
+    }
+}
+
+#[test]
+fn a_prompt_never_goes_to_a_hosted_model_instead_of_the_chosen_one() {
+    use ShownModel::{Chosen, Hosted, Unclear};
+    let mut gate = TitleGate::opencode(0);
+    gate.on_output(&title("OpenCode"), 1_000);
+    let ok = |shown, chosen, now| gate.model_ok(shown, chosen, now, &StartupOptions::default());
+    assert!(ok(Chosen, "mock/m2", 1_000));
+    assert!(!ok(Unclear, "mock/m2", 20_999) && ok(Unclear, "mock/m2", 21_000));
+    assert!(!ok(Hosted, "mock/m2", 10_000_000));
+    assert!(!ok(Hosted, "", 5_999) && ok(Hosted, "", 6_000));
 }

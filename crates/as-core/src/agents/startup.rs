@@ -6,23 +6,31 @@
 //! API key prompt and bypass-permissions warning, and Codex its folder question and Windows sandbox
 //! setup ([`DialogKind`]). [`TrustGate`] watches the agent's output and holds the writes meanwhile:
 //!
-//! 1. a dialog is detected in the (ANSI-stripped) output ([`contains_trust_prompt`]);
+//! 1. a dialog is detected in the (ANSI-stripped) output ([`contains_trust_prompt`]) or on the
+//!    replayed screen ([`TrustGate::on_screen`]);
 //! 2. the user answers it (they press Enter or a digit; arrow keys only move the selection);
 //! 3. new output arrives that no longer shows it (the real UI is drawn); if it shows up again (a
 //!    redraw) the wait restarts, and a dialog of another kind needs its own answer;
-//! 4. [`StartupOptions::trust_settle`] later the held writes go out.
+//! 4. [`StartupOptions::trust_settle`] later, and once the CLI is ready, the held writes go out.
 //!
 //! A progress screen (Codex setting up its sandbox) holds the same way but needs no answer. It is
-//! over when the replayed screen no longer shows it ([`TrustGate::on_progress_screen`]).
+//! over when the replayed screen no longer shows it.
 //!
-//! If nothing happens for [`StartupOptions::trust_timeout`] ([`StartupOptions::progress_timeout`]
-//! for progress) after the last sighting or answer, the writes are dropped (and logged); when the
-//! process exits they are dropped silently. Without a dialog, Claude is written to once it printed
-//! anything (or after [`StartupOptions::no_output_grace`]). Codex and OpenCode are ready when they
-//! set their own window title ([`TitleGate`]): Codex only does so once its composer is up.
+//! **Ready.** Claude and Codex set their own window title once their main window is up; the writes
+//! go out a moment after it (longer after a slow start: a fifth of the time it took, at most
+//! [`MAX_TITLE_SETTLE`]). Without a title time alone is never enough: [`StartupOptions::title_timeout`]
+//! after something visible was drawn, the replayed screen must also show no dialog, progress or
+//! (Codex) `loading` header. With nothing visible they are never ready. OpenCode only has the
+//! [`TitleGate`] rules.
 //!
-//! Once startup is over the gate is closed for good, so an agent that merely prints the words of a
-//! dialog is not held.
+//! If the CLI is still not ready [`StartupOptions::trust_timeout`]
+//! ([`StartupOptions::progress_timeout`] for progress) after the start or the last sighting or
+//! answer of a dialog, the writes are dropped (and logged); when the process exits they are dropped
+//! silently.
+//!
+//! The gate stays open, still watching, until the startup input is submitted; then it is closed for
+//! good, so an agent that merely prints the words of a dialog is not held. The words of what is
+//! being typed are not taken for a dialog ([`TrustGate::typing`]).
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -121,24 +129,25 @@ static OSC: LazyLock<Regex> =
 pub struct StartupOptions {
     /// Wait after the dialog disappeared before writing.
     pub trust_settle: Duration,
-    /// Give up (drop the startup input) when a dialog is still unanswered this long after it was
-    /// last seen or answered.
+    /// Give up (drop the startup input) when a dialog is still unanswered, or the CLI still not
+    /// ready, this long after the start or the last sighting or answer of a dialog.
     pub trust_timeout: Duration,
     /// The same while a progress screen was the last thing seen: its spinner may redraw one glyph.
     pub progress_timeout: Duration,
-    /// How often the screen is replayed to see whether a progress screen is over.
+    /// At most this often the screen is replayed: progress screens, loading and CLIs without a
+    /// title.
     pub progress_check: Duration,
-    /// How often the held writes re-check the gate.
+    /// How often the held writes re-check the gate and look for the echo of typed text.
     pub poll: Duration,
-    /// Claude: without any output from the CLI, write anyway after this long.
-    pub no_output_grace: Duration,
-    /// Codex and OpenCode: wait after their title before writing. Codex may still ask about its
-    /// sandbox then, and OpenCode ignores an Enter that comes 0.5 s after it (first run, 1.19.6).
+    /// Least wait after the title before writing. Codex may still ask about its sandbox then, and
+    /// OpenCode ignores an Enter that comes 0.5 s after it (first run, 1.19.6).
     pub title_settle: Duration,
     /// Without a title, wait this long after something visible was drawn.
     pub title_timeout: Duration,
-    /// Without a title or anything visible (first-run installs), wait at most this long.
+    /// OpenCode: without a title or anything visible (first-run installs), wait at most this long.
     pub blank_timeout: Duration,
+    /// Press Enter after this long even when the typed text was not seen on the screen.
+    pub echo_timeout: Duration,
     /// Least time between writing `/rename` and the next input.
     pub rename_gap: Duration,
 }
@@ -151,24 +160,113 @@ impl Default for StartupOptions {
             progress_timeout: Duration::from_secs(900),
             progress_check: Duration::from_secs(1),
             poll: Duration::from_millis(100),
-            no_output_grace: Duration::from_secs(10),
             title_settle: Duration::from_millis(1500),
             title_timeout: Duration::from_secs(20),
             blank_timeout: Duration::from_secs(120),
+            echo_timeout: Duration::from_secs(5),
             rename_gap: CLAUDE_RENAME_DELAY,
         }
     }
 }
 
+/// Longest wait after the title, however slow the start was.
+const MAX_TITLE_SETTLE: Duration = Duration::from_secs(10);
+/// Non-empty rows of the screen in which Codex's header says `loading`.
+const HEADER_ROWS: usize = 12;
+
+fn squash(text: &str) -> String {
+    NON_ALNUM.replace_all(&text.to_lowercase(), "").into_owned()
+}
+
 /// The screen shown last in `raw` (terminal output, escapes allowed).
 fn detect(raw: &str) -> Option<Screen> {
-    let plain = strip_ansi(raw).to_lowercase();
-    let squashed = NON_ALNUM.replace_all(&plain, "");
+    detect_except(raw, 0)
+}
+
+/// [`detect`] without the [`PHRASES`] whose bit is set in `ignored`.
+fn detect_except(raw: &str, ignored: u32) -> Option<Screen> {
+    let squashed = squash(&strip_ansi(raw));
     PHRASES
         .iter()
-        .filter_map(|(p, s)| squashed.rfind(p).map(|at| (at, *s)))
+        .enumerate()
+        .filter(|(n, _)| ignored & (1 << n) == 0)
+        .filter_map(|(_, (p, s))| squashed.rfind(p).map(|at| (at, *s)))
         .max_by_key(|(at, _)| *at)
         .map(|(_, s)| s)
+}
+
+fn says_loading(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case("loading"))
+}
+
+/// Does the header of the screen say that Codex is still loading?
+fn loading_header(screen: &str) -> bool {
+    screen
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(HEADER_ROWS)
+        .any(says_loading)
+}
+
+/// A finished turn in the conversation says how long it took (`Build · m2 · 343ms`).
+fn ends_with_duration(line: &str) -> bool {
+    let last = line.rsplit(" · ").next().unwrap_or(line);
+    let last = last.trim_matches(|c: char| !c.is_alphanumeric());
+    last.starts_with(|c: char| c.is_ascii_digit())
+        && last.ends_with(['s', 'm', 'h'])
+        && last
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ' ' | 'm' | 's' | 'h'))
+}
+
+/// The model OpenCode shows under its input box (`Build · Sonnet 5 Anthropic`), compared with the
+/// one chosen for the agent. 2.x sets its title before it has loaded its models. Until then it
+/// ignores an Enter, opens its provider list, or **uses a free model of its own hosted service**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShownModel {
+    /// None yet, or not the chosen one by its name (names and ids can differ).
+    Unclear,
+    /// OpenCode's hosted service, which nobody chose.
+    Hosted,
+    Chosen,
+}
+
+/// `chosen`: `provider/model`, empty when the agent uses OpenCode's own setting.
+pub fn shown_model(screen: &str, chosen: &str) -> ShownModel {
+    let shown = screen.lines().rev().find_map(|line| {
+        let (agent, model) = line.split_once(" · ")?;
+        let agent = agent.trim_matches(|c: char| !c.is_alphanumeric());
+        let ready = !agent.is_empty()
+            && !agent.contains(char::is_whitespace)
+            && model.trim_start().starts_with(char::is_alphanumeric)
+            && !squash(model).starts_with("noproviderselected")
+            && !model.contains("(unavailable)")
+            && !ends_with_duration(model);
+        ready.then_some(model)
+    });
+    let Some(shown) = shown else {
+        return ShownModel::Unclear;
+    };
+    // The provider comes after the model's name, a variant may follow (` · high`).
+    let hosted = shown
+        .split(" · ")
+        .any(|part| part.split_whitespace().any(|word| word == "OpenCode"));
+    if hosted && !chosen.starts_with("opencode") {
+        return ShownModel::Hosted;
+    }
+    let shown = squash(shown);
+    let model = chosen.rsplit('/').next().unwrap_or(chosen).to_lowercase();
+    let same = model
+        .split(|c: char| !c.is_alphanumeric())
+        // Dates and `latest` are not part of the name shown.
+        .filter(|w| *w != "latest" && !(w.len() >= 6 && w.chars().all(|c| c.is_ascii_digit())))
+        .all(|w| shown.contains(w));
+    if same {
+        ShownModel::Chosen
+    } else {
+        ShownModel::Unclear
+    }
 }
 
 /// Is a first-run dialog or setup screen of Claude or Codex in `raw`?
@@ -211,18 +309,25 @@ pub struct TrustGate {
     started_ms: u64,
     /// Output since the last sighting or answer, raw bytes.
     tail: Vec<u8>,
-    saw_output: bool,
     /// The dialog or progress screen seen last.
     seen: Option<Screen>,
     /// The kind the user answered; a redraw of it needs no second answer.
     answered: Option<DialogKind>,
     /// When a screen was last seen or answered.
     active_ms: u64,
-    /// When the screen was last replayed for a progress screen.
-    checked_ms: u64,
+    /// When the screen was last replayed by the periodic check.
+    checked_ms: Option<u64>,
     cleared_at: Option<u64>,
-    /// Codex: its title tells that it is ready.
-    titles: Option<TitleGate>,
+    /// The CLI's own title and when something visible was drawn.
+    title: TitleGate,
+    codex: bool,
+    /// The last replayed screen showed Codex loading.
+    loading: bool,
+    /// The last replayed screen showed nothing that holds.
+    screen_clear: bool,
+    /// [`PHRASES`] (bits) and `loading` that are part of what was typed.
+    ignored: u32,
+    ignore_loading: bool,
     /// Startup input is still to be written; only then does the manager close the gate.
     startup_pending: bool,
     closed: bool,
@@ -234,13 +339,17 @@ impl TrustGate {
         Self {
             started_ms: now_ms,
             tail: Vec::new(),
-            saw_output: false,
             seen: None,
             answered: None,
             active_ms: now_ms,
-            checked_ms: now_ms,
+            checked_ms: None,
             cleared_at: None,
-            titles: None,
+            title: TitleGate::own(now_ms),
+            codex: false,
+            loading: false,
+            screen_clear: false,
+            ignored: 0,
+            ignore_loading: false,
             startup_pending: false,
             closed: false,
         }
@@ -248,12 +357,12 @@ impl TrustGate {
 
     pub fn codex(now_ms: u64) -> Self {
         Self {
-            titles: Some(TitleGate::codex(now_ms)),
+            codex: true,
             ..Self::new(now_ms)
         }
     }
 
-    /// There is startup input: [`Self::close`] is called once it is written.
+    /// There is startup input: [`Self::close`] is called once it is submitted.
     pub fn expect_startup(&mut self) {
         self.startup_pending = true;
     }
@@ -264,41 +373,99 @@ impl TrustGate {
         self.tail = Vec::new();
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
     /// A dialog or progress screen was seen and the agent has not got past it yet.
     pub fn holding(&self) -> bool {
         !self.closed && self.seen.is_some() && self.cleared_at.is_none()
     }
 
-    /// Input must wait for [`Self::poll`]: a screen was seen during startup, or Codex is starting.
+    /// Input must wait for [`Self::poll`]: the startup is not over.
     pub fn blocks_messages(&self) -> bool {
-        !self.closed && (self.seen.is_some() || self.titles.is_some())
+        !self.closed
     }
 
-    /// Is it time to look whether the progress screen is still there?
-    pub fn progress_check_due(&mut self, now_ms: u64, options: &StartupOptions) -> bool {
-        let due = self.holding()
-            && self.seen == Some(Screen::Progress)
-            && elapsed(now_ms, self.checked_ms) >= options.progress_check;
+    /// Nothing may be typed or submitted right now.
+    pub fn blocked(&self) -> bool {
+        self.holding() || (!self.closed && self.loading)
+    }
+
+    /// `text` is about to be typed: its echo is not a dialog.
+    pub fn typing(&mut self, text: &str) {
+        let squashed = squash(text);
+        for (n, (phrase, _)) in PHRASES.iter().enumerate() {
+            if squashed.contains(phrase) {
+                self.ignored |= 1 << n;
+            }
+        }
+        self.ignore_loading |= says_loading(text);
+    }
+
+    /// Since when a CLI without a title has had its chance to set one.
+    fn untitled_since(&self) -> Option<u64> {
+        let visible = self.title.visible_at?;
+        Some(visible.max(self.cleared_at.unwrap_or(0)))
+    }
+
+    /// Is it time to replay the screen for [`Self::on_screen`]? While a progress screen or
+    /// Codex's loading header holds, and for a CLI that has shown no title in time.
+    pub fn screen_check_due(&mut self, now_ms: u64, options: &StartupOptions) -> bool {
+        if self.closed {
+            return false;
+        }
+        let progress = self.holding() && self.seen == Some(Screen::Progress);
+        let untitled = !self.holding()
+            && self.title.seen_at.is_none()
+            && self
+                .untitled_since()
+                .is_some_and(|at| elapsed(now_ms, at) >= options.title_timeout);
+        let due = (progress || self.loading || untitled)
+            && self
+                .checked_ms
+                .is_none_or(|at| elapsed(now_ms, at) >= options.progress_check);
         if due {
-            self.checked_ms = now_ms;
+            self.checked_ms = Some(now_ms);
         }
         due
     }
 
-    /// `screen`: what the terminal shows now. Without the progress text the work is over.
-    pub fn on_progress_screen(&mut self, screen: &str, now_ms: u64) {
-        if !self.holding() || self.seen != Some(Screen::Progress) {
+    /// `screen`: what the terminal shows now.
+    pub fn on_screen(&mut self, screen: &str, now_ms: u64) {
+        if self.closed {
             return;
         }
-        match detect(screen) {
-            Some(Screen::Progress) => self.active_ms = now_ms,
-            // The question about a failed setup.
-            Some(dialog) => {
-                self.seen = Some(dialog);
+        match detect_except(screen, self.ignored) {
+            Some(Screen::Progress) => {
+                if !(self.holding() && self.seen == Some(Screen::Progress)) {
+                    self.seen = Some(Screen::Progress);
+                    self.answered = None;
+                    self.cleared_at = None;
+                }
                 self.active_ms = now_ms;
             }
-            None => self.cleared_at = Some(now_ms),
+            // Still there since the answer, or left over above the UI: the output tells.
+            Some(Screen::Dialog(kind)) if self.answered == Some(kind) => {}
+            Some(dialog) => {
+                // Only a new sighting restarts the timeout.
+                if !(self.holding() && self.seen == Some(dialog)) {
+                    self.seen = Some(dialog);
+                    self.answered = None;
+                    self.cleared_at = None;
+                    self.active_ms = now_ms;
+                    self.tail.clear();
+                }
+            }
+            // The progress screen is gone. A dialog goes only with an answer.
+            None => {
+                if self.holding() && self.seen == Some(Screen::Progress) {
+                    self.cleared_at = Some(now_ms);
+                }
+            }
         }
+        self.loading = self.codex && !self.ignore_loading && loading_header(screen);
+        self.screen_clear = !self.blocked();
     }
 
     /// What the user (a dialog) or the agent (progress) is busy with right now.
@@ -314,32 +481,26 @@ impl TrustGate {
         if data.is_empty() || self.closed {
             return;
         }
-        self.saw_output = true;
-        let titled = self
-            .titles
-            .as_mut()
-            .is_some_and(|t| t.on_output(data, now_ms));
+        let titled = self.title.on_output(data, now_ms);
         push_tail(&mut self.tail, data);
         let text = String::from_utf8_lossy(&self.tail);
-        if let Some(screen) = detect(&text) {
+        if let Some(screen) = detect_except(&text, self.ignored) {
             // (Re)drawn: still on screen. Forget the text so a later chunk is judged on its own.
             match screen {
                 Screen::Dialog(kind) if self.answered == Some(kind) => {}
                 // Work started by an answer uses it up: the same question may come again.
                 _ => self.answered = None,
             }
-            if screen == Screen::Progress && self.seen != Some(screen) {
-                self.checked_ms = now_ms;
-            }
             self.seen = Some(screen);
             self.active_ms = now_ms;
             self.cleared_at = None;
+            self.screen_clear = false;
             self.tail.clear();
             return;
         }
         let past = match self.seen {
             Some(Screen::Dialog(kind)) => self.answered == Some(kind),
-            // Its clock keeps drawing and Codex has its title by then: see `on_progress_screen`.
+            // Its clock keeps drawing and Codex has its title by then: see `on_screen`.
             Some(Screen::Progress) | None => false,
         };
         if past && (titled || visible_chars(&text) >= MIN_VISIBLE_AFTER_ANSWER) {
@@ -347,9 +508,8 @@ impl TrustGate {
         }
         // Not at the title itself: Codex may still ask about its sandbox then.
         let settled = self
-            .titles
-            .as_ref()
-            .and_then(|t| t.seen_at)
+            .title
+            .seen_at
             .is_some_and(|at| elapsed(now_ms, at) >= DIALOGS_AFTER_TITLE);
         if settled && !self.startup_pending && !self.holding() {
             self.close();
@@ -373,11 +533,38 @@ impl TrustGate {
             if answers && let Some(Screen::Dialog(kind)) = self.seen {
                 self.answered = Some(kind);
                 self.active_ms = now_ms;
+                self.screen_clear = false;
                 // Only what the agent prints from now on tells whether the dialog is gone.
                 self.tail.clear();
             }
-        } else if !self.startup_pending && self.saw_output && data.contains(&b'\r') {
+        } else if !self.startup_pending
+            && !self.loading
+            && (self.title.seen_at.is_some() || self.screen_clear)
+            && data.contains(&b'\r')
+        {
+            // The user is working with a CLI that is ready.
             self.close();
+        }
+    }
+
+    fn ready(&self, now_ms: u64, options: &StartupOptions) -> bool {
+        let settling = self
+            .cleared_at
+            .is_some_and(|at| elapsed(now_ms, at) < options.trust_settle);
+        if settling || self.loading {
+            return false;
+        }
+        match self.title.seen_at {
+            Some(at) => {
+                let slow_start = (elapsed(at, self.started_ms) / 5).min(MAX_TITLE_SETTLE);
+                elapsed(now_ms, at) >= options.title_settle.max(slow_start)
+            }
+            None => {
+                self.screen_clear
+                    && self
+                        .untitled_since()
+                        .is_some_and(|at| elapsed(now_ms, at) >= options.title_timeout)
+            }
         }
     }
 
@@ -385,27 +572,11 @@ impl TrustGate {
         if self.closed {
             return GateState::Proceed;
         }
-        let Some(screen) = self.seen else {
-            return match &self.titles {
-                Some(titles) => titles.poll(now_ms, options),
-                None if self.saw_output
-                    || elapsed(now_ms, self.started_ms) >= options.no_output_grace =>
-                {
-                    GateState::Proceed
-                }
-                None => GateState::Wait,
-            };
-        };
-        if let Some(at) = self.cleared_at {
-            return if elapsed(now_ms, at) >= options.trust_settle {
-                GateState::Proceed
-            } else {
-                GateState::Wait
-            };
-        }
-        let limit = match screen {
-            Screen::Progress => options.progress_timeout,
-            Screen::Dialog(_) => options.trust_timeout,
+        let limit = match self.seen.filter(|_| self.holding()) {
+            Some(Screen::Progress) => options.progress_timeout,
+            Some(Screen::Dialog(_)) => options.trust_timeout,
+            None if self.ready(now_ms, options) => return GateState::Proceed,
+            None => options.trust_timeout,
         };
         if elapsed(now_ms, self.active_ms) >= limit {
             GateState::Expired
@@ -432,12 +603,14 @@ fn opencode_title(title: &str) -> bool {
     title == "OpenCode" || title.starts_with("OC | ")
 }
 
-fn codex_title(title: &str) -> bool {
+/// Claude and Codex: any title they set themselves.
+fn own_title(title: &str) -> bool {
     !title.trim().is_empty() && !looks_like_program(title)
 }
 
 /// Waits for the window title of a CLI that needs seconds to start and loses what was typed before
-/// (OpenCode: 5 s measured with 1.19.6, much longer on its first run).
+/// (OpenCode: 5 s measured with 1.19.6, much longer on its first run). [`TrustGate`] uses its
+/// title and drawing times for Claude and Codex, with stricter rules than [`TitleGate::poll`].
 #[derive(Debug)]
 pub struct TitleGate {
     started_ms: u64,
@@ -454,8 +627,8 @@ impl TitleGate {
         Self::new(now_ms, opencode_title)
     }
 
-    fn codex(now_ms: u64) -> Self {
-        Self::new(now_ms, codex_title)
+    fn own(now_ms: u64) -> Self {
+        Self::new(now_ms, own_title)
     }
 
     fn new(now_ms: u64, accepts: fn(&str) -> bool) -> Self {
@@ -485,6 +658,24 @@ impl TitleGate {
             }
         }
         titled
+    }
+
+    /// May the prompt go to the model shown? `chosen` as for [`shown_model`].
+    pub fn model_ok(
+        &self,
+        shown: ShownModel,
+        chosen: &str,
+        now_ms: u64,
+        options: &StartupOptions,
+    ) -> bool {
+        let waited = |limit| self.seen_at.is_none_or(|at| elapsed(now_ms, at) >= limit);
+        match shown {
+            ShownModel::Chosen => true,
+            // Without a choice it may be what the user works with.
+            ShownModel::Hosted if chosen.is_empty() => waited(options.title_timeout / 4),
+            ShownModel::Hosted => false,
+            ShownModel::Unclear => waited(options.title_timeout),
+        }
     }
 
     pub fn poll(&self, now_ms: u64, options: &StartupOptions) -> GateState {
