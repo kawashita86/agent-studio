@@ -66,8 +66,8 @@ fn a_slow_start_settles_longer_after_the_title() {
 }
 
 #[test]
-fn without_a_title_only_a_clear_screen_is_ready() {
-    let mut g = TrustGate::codex(0);
+fn without_a_title_claude_needs_a_clear_screen() {
+    let mut g = TrustGate::new(0);
     g.expect_startup();
     // Nothing visible: never ready, and dropped in the end.
     g.on_output(b"\x1b[?2004h", 100);
@@ -75,19 +75,15 @@ fn without_a_title_only_a_clear_screen_is_ready() {
     assert_eq!(g.poll(299_999, &opts()), GateState::Wait);
     assert_eq!(g.poll(300_000, &opts()), GateState::Expired);
 
-    let mut g = TrustGate::codex(0);
-    g.on_output(CODEX_UI.as_bytes(), 1_000);
+    let mut g = TrustGate::new(0);
+    g.on_output(MAIN_UI.replace("\x1b]0;project\x07", "").as_bytes(), 1_000);
     assert!(!g.screen_check_due(20_999, &opts()));
     assert_eq!(g.poll(30_000, &opts()), GateState::Wait, "time alone");
     assert!(g.screen_check_due(21_000, &opts()));
     assert!(!g.screen_check_due(21_500, &opts()));
-    g.on_screen("OpenAI Codex\nmodel: loading", 21_000);
-    assert!(g.blocked());
-    g.on_user_input(b"\r", 21_500);
-    assert_eq!(g.poll(60_000, &opts()), GateState::Wait);
-    assert!(g.screen_check_due(60_000, &opts()));
-    g.on_screen(CODEX_UI, 60_000);
-    assert_eq!(g.poll(60_000, &opts()), GateState::Proceed);
+    g.on_screen(MAIN_UI, 21_000, &opts());
+    assert!(!g.starting_slowly());
+    assert_eq!(g.poll(21_000, &opts()), GateState::Proceed);
 
     // Claude has no loading screen, and a word in the text is not one for Codex.
     for (mut g, screen) in [
@@ -95,23 +91,72 @@ fn without_a_title_only_a_clear_screen_is_ready() {
         (TrustGate::codex(0), "downloading"),
     ] {
         g.on_output(MAIN_UI.replace("\x1b]0;project\x07", "").as_bytes(), 0);
-        g.on_screen(screen, 20_000);
-        assert_eq!(g.poll(20_000, &opts()), GateState::Proceed);
+        g.on_screen(screen, 60_000, &opts());
+        assert!(!g.blocked(), "{screen}");
     }
+}
+
+/// A Codex with no title, its window drawn at 1 s and looked at when due.
+fn untitled_codex() -> TrustGate {
+    let mut g = TrustGate::codex(0);
+    g.expect_startup();
+    g.on_output(CODEX_UI.as_bytes(), 1_000);
+    assert!(!g.screen_check_due(60_999, &opts()));
+    assert!(g.screen_check_due(61_000, &opts()));
+    g
+}
+
+#[test]
+fn codex_is_never_ready_without_its_title_but_asks_the_user() {
+    let mut g = untitled_codex();
+    g.on_user_input(b"\r", 5_000);
+    assert!(!g.starting_slowly());
+    assert_eq!(g.poll(61_000, &opts()), GateState::Wait);
+    g.on_screen(CODEX_UI, 61_000, &opts());
+    assert!(g.starting_slowly());
+    assert_eq!(g.waiting_on(), None);
+    // Not dropped after the five minutes of a dialog, only after fifteen.
+    assert_eq!(g.poll(899_999, &opts()), GateState::Wait);
+    assert_eq!(g.poll(900_000, &opts()), GateState::Expired);
+    // Arrow keys and terminal replies say nothing.
+    g.on_user_input(b"\x1b[B", 62_000);
+    g.on_user_input(b"\x1b\r", 62_000);
+    assert!(g.starting_slowly());
+    g.on_user_input(b"\r", 70_000);
+    assert!(!g.starting_slowly());
+    assert_eq!(g.poll(71_499, &opts()), GateState::Wait);
+    assert_eq!(g.poll(71_500, &opts()), GateState::Proceed);
+    // The screen looked at before typing still counts.
+    g.on_screen(SANDBOX_PROMPT, 71_600, &opts());
+    assert_eq!(g.poll(80_000, &opts()), GateState::Wait);
+}
+
+#[test]
+fn a_title_or_a_question_replaces_the_slow_start_notice() {
+    let mut g = untitled_codex();
+    g.on_screen(CODEX_UI, 61_000, &opts());
+    g.on_output(&title("px1"), 62_000);
+    assert!(!g.starting_slowly());
+
+    let mut g = untitled_codex();
+    g.on_screen(CODEX_UI, 61_000, &opts());
+    g.on_output(SANDBOX_PROMPT.as_bytes(), 62_000);
+    assert!(!g.starting_slowly());
+    assert!(g.waiting_on().is_some());
 }
 
 #[test]
 fn a_dialog_on_the_screen_holds_also_when_the_output_did_not_show_it() {
     let mut g = TrustGate::codex(0);
     g.on_output(&title("px1"), 100);
-    g.on_screen(SANDBOX_PROMPT, 2_000);
+    g.on_screen(SANDBOX_PROMPT, 2_000, &opts());
     assert!(g.holding() && g.blocked());
-    g.on_screen(SANDBOX_PROMPT, 100_000);
+    g.on_screen(SANDBOX_PROMPT, 100_000, &opts());
     assert_eq!(g.poll(302_000, &opts()), GateState::Expired);
     g.on_user_input(b"\r", 302_000);
     g.on_output(CODEX_UI.as_bytes(), 302_100);
     // Words left above the UI after the answer are not a new question.
-    g.on_screen(SANDBOX_PROMPT, 302_200);
+    g.on_screen(SANDBOX_PROMPT, 302_200, &opts());
     assert!(!g.blocked());
 }
 #[test]
@@ -313,11 +358,11 @@ fn a_progress_screen_holds_without_an_answer_and_longer() {
     assert!(g.holding());
     assert!(g.screen_check_due(400_000, &opts()));
     assert!(!g.screen_check_due(400_500, &opts()));
-    g.on_screen(SETTING_UP, 400_000);
+    g.on_screen(SETTING_UP, 400_000, &opts());
     assert!(g.holding());
     assert_eq!(g.poll(1_299_999, &opts()), GateState::Wait);
     g.on_output(&title("px1"), 450_000);
-    g.on_screen(CODEX_UI, 500_000);
+    g.on_screen(CODEX_UI, 500_000, &opts());
     assert!(!g.holding());
     assert_eq!(g.poll(501_500, &opts()), GateState::Proceed);
 }
@@ -365,7 +410,7 @@ fn codex_waits_for_its_title_and_never_past_a_dialog() {
     // Codex may set its title during the setup.
     g.on_output(&title("px1"), 310_000);
     assert!(g.holding());
-    g.on_screen(CODEX_UI, 320_000);
+    g.on_screen(CODEX_UI, 320_000, &opts());
     assert_eq!(g.poll(321_499, &opts()), GateState::Wait);
     assert_eq!(g.poll(321_500, &opts()), GateState::Proceed);
 
@@ -426,7 +471,11 @@ fn the_words_being_typed_are_no_dialog() {
     let mut g = TrustGate::codex(0);
     g.typing("why does it say 'trust this folder' while loading?");
     g.on_output(b"> why does it say 'trust this folder' while loading?", 100);
-    g.on_screen("> why does it say 'trust this folder' while loading?", 200);
+    g.on_screen(
+        "> why does it say 'trust this folder' while loading?",
+        200,
+        &opts(),
+    );
     assert!(!g.blocked());
     // The real question has other words too.
     g.on_output(PROMPT.as_bytes(), 300);

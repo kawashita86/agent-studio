@@ -18,15 +18,20 @@
 //!
 //! **Ready.** Claude and Codex set their own window title once their main window is up; the writes
 //! go out a moment after it (longer after a slow start: a fifth of the time it took, at most
-//! [`MAX_TITLE_SETTLE`]). Without a title time alone is never enough: [`StartupOptions::title_timeout`]
-//! after something visible was drawn, the replayed screen must also show no dialog, progress or
-//! (Codex) `loading` header. With nothing visible they are never ready. OpenCode only has the
+//! [`MAX_TITLE_SETTLE`]). Without a title time alone is never enough: for Claude,
+//! [`StartupOptions::title_timeout`] after something visible was drawn, the replayed screen must
+//! also show no dialog or progress. With nothing visible it is never ready. OpenCode only has the
 //! [`TitleGate`] rules.
+//!
+//! **Codex is ready by its title only**: a slow start looks ready long before it is, and asks about
+//! its sandbox afterwards. When [`StartupOptions::untitled_notice`] after its window was drawn
+//! there is still no title, the agent asks the user ([`TrustGate::starting_slowly`], for those who
+//! switched titles off) to press Enter in the terminal once it is ready.
 //!
 //! If the CLI is still not ready [`StartupOptions::trust_timeout`]
 //! ([`StartupOptions::progress_timeout`] for progress) after the start or the last sighting or
 //! answer of a dialog, the writes are dropped (and logged); when the process exits they are dropped
-//! silently.
+//! silently. A Codex without a title has [`StartupOptions::untitled_timeout`] from its start.
 //!
 //! The gate stays open, still watching, until the startup input is submitted; then it is closed for
 //! good, so an agent that merely prints the words of a dialog is not held. The words of what is
@@ -64,6 +69,17 @@ pub enum Screen {
 }
 
 impl Screen {
+    /// What a Codex without a title shows, see [`TrustGate::starting_slowly`].
+    pub fn slow_start_report() -> ReportedStatus {
+        ReportedStatus {
+            status: OverviewStatus::NeedsYou,
+            waiting_reason: Some(WaitingReason::Other),
+            waiting_text: Some(
+                "Codex is starting slowly. Press Enter in the terminal once it is ready".into(),
+            ),
+        }
+    }
+
     /// The status an agent shows while this screen holds it.
     pub fn report(self) -> ReportedStatus {
         let text = match self {
@@ -144,12 +160,22 @@ pub struct StartupOptions {
     pub title_settle: Duration,
     /// Without a title, wait this long after something visible was drawn.
     pub title_timeout: Duration,
+    /// Codex: without a title this long after something visible was drawn, the user is asked.
+    pub untitled_notice: Duration,
+    /// Codex: without a title the held input is dropped this long after the start.
+    pub untitled_timeout: Duration,
     /// OpenCode: without a title or anything visible (first-run installs), wait at most this long.
     pub blank_timeout: Duration,
     /// Press Enter after this long even when the typed text was not seen on the screen.
     pub echo_timeout: Duration,
+    /// After an Enter that went out before its text showed: watch this long for the text.
+    pub late_echo: Duration,
     /// Least time between writing `/rename` and the next input.
     pub rename_gap: Duration,
+    /// Press Enter again when the text is still in the input box this long after it.
+    pub enter_check: Duration,
+    /// Claude: the same for the first Enter.
+    pub claude_recheck: Duration,
 }
 
 impl Default for StartupOptions {
@@ -162,9 +188,14 @@ impl Default for StartupOptions {
             poll: Duration::from_millis(100),
             title_settle: Duration::from_millis(1500),
             title_timeout: Duration::from_secs(20),
+            untitled_notice: Duration::from_secs(60),
+            untitled_timeout: Duration::from_secs(900),
             blank_timeout: Duration::from_secs(120),
             echo_timeout: Duration::from_secs(5),
+            late_echo: Duration::from_secs(15),
             rename_gap: CLAUDE_RENAME_DELAY,
+            enter_check: Duration::from_secs(5),
+            claude_recheck: Duration::from_millis(700),
         }
     }
 }
@@ -232,19 +263,24 @@ pub enum ShownModel {
     Chosen,
 }
 
+/// The model part of an OpenCode row `Agent · Model` under the input box (not of a finished turn).
+pub(super) fn model_row(line: &str) -> Option<&str> {
+    let (agent, model) = line.split_once(" · ")?;
+    let agent = agent.trim_matches(|c: char| !c.is_alphanumeric());
+    let row = !agent.is_empty()
+        && !agent.contains(char::is_whitespace)
+        && model.trim_start().starts_with(char::is_alphanumeric)
+        && !squash(model).starts_with("noproviderselected")
+        && !ends_with_duration(model);
+    row.then_some(model)
+}
+
 /// `chosen`: `provider/model`, empty when the agent uses OpenCode's own setting.
 pub fn shown_model(screen: &str, chosen: &str) -> ShownModel {
-    let shown = screen.lines().rev().find_map(|line| {
-        let (agent, model) = line.split_once(" · ")?;
-        let agent = agent.trim_matches(|c: char| !c.is_alphanumeric());
-        let ready = !agent.is_empty()
-            && !agent.contains(char::is_whitespace)
-            && model.trim_start().starts_with(char::is_alphanumeric)
-            && !squash(model).starts_with("noproviderselected")
-            && !model.contains("(unavailable)")
-            && !ends_with_duration(model);
-        ready.then_some(model)
-    });
+    let shown = screen
+        .lines()
+        .rev()
+        .find_map(|line| model_row(line).filter(|m| !m.contains("(unavailable)")));
     let Some(shown) = shown else {
         return ShownModel::Unclear;
     };
@@ -325,6 +361,10 @@ pub struct TrustGate {
     loading: bool,
     /// The last replayed screen showed nothing that holds.
     screen_clear: bool,
+    /// Codex: no title for [`StartupOptions::untitled_notice`].
+    slow: bool,
+    /// When the user said, with Enter, that such a Codex is ready.
+    user_ready: Option<u64>,
     /// [`PHRASES`] (bits) and `loading` that are part of what was typed.
     ignored: u32,
     ignore_loading: bool,
@@ -348,6 +388,8 @@ impl TrustGate {
             codex: false,
             loading: false,
             screen_clear: false,
+            slow: false,
+            user_ready: None,
             ignored: 0,
             ignore_loading: false,
             startup_pending: false,
@@ -380,6 +422,25 @@ impl TrustGate {
     /// A dialog or progress screen was seen and the agent has not got past it yet.
     pub fn holding(&self) -> bool {
         !self.closed && self.seen.is_some() && self.cleared_at.is_none()
+    }
+
+    /// Codex has set no title for a long while, on a screen that holds nothing: only the user can
+    /// tell whether it is ready. Ends with a title, a dialog or their Enter.
+    pub fn starting_slowly(&self) -> bool {
+        self.slow
+            && !self.closed
+            && self.user_ready.is_none()
+            && self.title.seen_at.is_none()
+            && !self.blocked()
+    }
+
+    /// The startup input is submitted: close, unless a question came up meanwhile (it stays
+    /// reported, and the gate closes once it is over).
+    pub fn finish(&mut self) {
+        self.startup_pending = false;
+        if !self.holding() {
+            self.close();
+        }
     }
 
     /// Input must wait for [`Self::poll`]: the startup is not over.
@@ -418,9 +479,14 @@ impl TrustGate {
         let progress = self.holding() && self.seen == Some(Screen::Progress);
         let untitled = !self.holding()
             && self.title.seen_at.is_none()
-            && self
-                .untitled_since()
-                .is_some_and(|at| elapsed(now_ms, at) >= options.title_timeout);
+            && self.untitled_since().is_some_and(|at| {
+                let limit = if self.codex {
+                    options.untitled_notice
+                } else {
+                    options.title_timeout
+                };
+                elapsed(now_ms, at) >= limit
+            });
         let due = (progress || self.loading || untitled)
             && self
                 .checked_ms
@@ -432,7 +498,7 @@ impl TrustGate {
     }
 
     /// `screen`: what the terminal shows now.
-    pub fn on_screen(&mut self, screen: &str, now_ms: u64) {
+    pub fn on_screen(&mut self, screen: &str, now_ms: u64, options: &StartupOptions) {
         if self.closed {
             return;
         }
@@ -466,6 +532,15 @@ impl TrustGate {
         }
         self.loading = self.codex && !self.ignore_loading && loading_header(screen);
         self.screen_clear = !self.blocked();
+        if self.holding() {
+            self.user_ready = None;
+        }
+        self.slow = self.codex
+            && self.screen_clear
+            && self.title.seen_at.is_none()
+            && self
+                .untitled_since()
+                .is_some_and(|at| elapsed(now_ms, at) >= options.untitled_notice);
     }
 
     /// What the user (a dialog) or the agent (progress) is busy with right now.
@@ -495,6 +570,8 @@ impl TrustGate {
             self.active_ms = now_ms;
             self.cleared_at = None;
             self.screen_clear = false;
+            self.slow = false;
+            self.user_ready = None;
             self.tail.clear();
             return;
         }
@@ -537,10 +614,15 @@ impl TrustGate {
                 // Only what the agent prints from now on tells whether the dialog is gone.
                 self.tail.clear();
             }
+        } else if !data.contains(&b'\r') || self.loading {
+        } else if self.starting_slowly() {
+            // Terminal replies and pasted text carry escapes: only a typed Enter says "ready".
+            if !data.contains(&0x1b) {
+                self.user_ready = Some(now_ms);
+            }
         } else if !self.startup_pending
-            && !self.loading
-            && (self.title.seen_at.is_some() || self.screen_clear)
-            && data.contains(&b'\r')
+            && (self.title.seen_at.is_some()
+                || (self.screen_clear && (!self.codex || self.user_ready.is_some())))
         {
             // The user is working with a CLI that is ready.
             self.close();
@@ -559,6 +641,12 @@ impl TrustGate {
                 let slow_start = (elapsed(at, self.started_ms) / 5).min(MAX_TITLE_SETTLE);
                 elapsed(now_ms, at) >= options.title_settle.max(slow_start)
             }
+            None if self.codex => {
+                self.screen_clear
+                    && self
+                        .user_ready
+                        .is_some_and(|at| elapsed(now_ms, at) >= options.trust_settle)
+            }
             None => {
                 self.screen_clear
                     && self
@@ -576,6 +664,15 @@ impl TrustGate {
             Some(Screen::Progress) => options.progress_timeout,
             Some(Screen::Dialog(_)) => options.trust_timeout,
             None if self.ready(now_ms, options) => return GateState::Proceed,
+            None if self.codex && self.title.seen_at.is_none() => {
+                let over = elapsed(now_ms, self.started_ms) >= options.untitled_timeout
+                    && elapsed(now_ms, self.active_ms) >= options.trust_timeout;
+                return if over {
+                    GateState::Expired
+                } else {
+                    GateState::Wait
+                };
+            }
             None => options.trust_timeout,
         };
         if elapsed(now_ms, self.active_ms) >= limit {

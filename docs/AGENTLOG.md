@@ -707,3 +707,12 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - `FORCE_COLOR` colours even `--version`: strip escapes before parsing.
 - To reproduce a slow computer: SIGSTOP / SIGCONT the CLI's processes (5 to 30 % running), and a stand-in CLI that draws the
   screens of the report on its timeline and logs every key with the screen it hit.
+
+## Third Windows test: very slow computers (2026-12-23)
+
+- Codex draws a ready-looking input box without `loading` up to 100 s before it sets its title and asks about the sandbox. Only its
+  title counts. Do not bring back a time limit for it.
+- An Enter can be ignored or become a line break. Check that the text left the input box before typing anything else.
+- Never send a second Enter blindly: it approves a permission dialog that opened after the first.
+- OpenCode 1.x prints its session id only at exit, which a restart kills: the status plugin reports it.
+- Replaying a screen is CPU work: `spawn_blocking` in async code.

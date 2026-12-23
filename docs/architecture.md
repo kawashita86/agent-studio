@@ -105,7 +105,8 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     changed status kicks a poll; the blinking title does not. A title that never showed a spinner: silence rule.
   * *OpenCode* gets the plugin `opencode-status/agent-studio.js` through `OPENCODE_CONFIG_CONTENT` (appended to the
     user's own value when that is a JSON object, else left alone). The plugin writes
-    `opencode-status/<agentId>.json` (state, text, finished turns, a per-spawn token), read at every poll. A CLI with
+    `opencode-status/<agentId>.json` (state, text, finished turns, a per-spawn token; 1.x also the
+    session id, so that a restart continues the conversation), read at every poll. A CLI with
     another plugin API never writes and the silence rule applies.
     2.x (`agents::opencode_version`: `--version`, cached until the program file changes) loads plugins only from a folder
     (`opencode-status/agent-studio-v2/`), has no `--model` (the model goes into the same variable) and is started with
@@ -391,12 +392,15 @@ with the configured headers), and runs `claude mcp list` per Claude profile. It 
 * **Sandbox setup** (Codex on Windows) needs no answer. Its clock keeps drawing, so the screen is replayed once a second and the
   setup is over when its text is gone (limit 15 minutes).
 * **Ready**: once the CLI set its own window title (`TitleGate`; the program path that ConPTY sets does not count), plus 1.5 s, or
-  for Claude and Codex a fifth of the start time (at most 10 s). Without a title, Claude and Codex are ready only when the
-  replayed screen, 20 s after something was drawn, shows no question and no `loading`; never on time alone.
+  for Claude and Codex a fifth of the start time (at most 10 s). Without a title, Claude is ready when the replayed screen, 20 s
+  after something was drawn, shows no question. Codex never is: its screen looks ready long before it asks about the sandbox.
+  After 60 s without a title it "needs you", and an Enter in the terminal then says that it is ready (titles switched off).
 * **OpenCode's model**: its first input waits until the model line shows the chosen model (20 s at most when the name is unclear).
   While it shows its own hosted service instead, nothing is sent and the agent "needs you"; Enter in the terminal overrules.
 * **Typing** (`Shared::submit`, all messages and `/rename`): look at the screen, type, wait until the text shows (5 s at most), look
-  again, press Enter. A question in between holds the Enter; the text is typed again if it went away with it.
+  again, press Enter. A question in between holds the Enter; the text is typed again if it went away with it. Afterwards the text
+  must have left the input box (`submit::text_in_input`); while it stays, Enter is pressed again (5 times at most), never at a
+  question or permission dialog. Claude gets no second Enter otherwise.
 * The input after `/rename` keeps 1.5 s distance from it. The gate closes for good after the last startup Enter.
 
 **Windows Installer**: an app opened by the MSI inherits the Redirection Trust policy, and so do the daemon and agents: junctions made

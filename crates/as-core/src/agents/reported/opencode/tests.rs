@@ -279,3 +279,59 @@ for (const [type, data, created] of [
 }
 process.exit(0)
 "#;
+
+/// Runs the 1.x plugin: the session named is the root one that was busy last.
+#[test]
+fn the_1x_plugin_names_the_session_the_user_talks_in() {
+    let Ok(node) = which::which("node") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    OpencodeStatus::new(tmp.path().to_path_buf())
+        .install()
+        .expect("install");
+    let driver = tmp.path().join("driver1.mjs");
+    std::fs::write(&driver, DRIVER_V1).expect("driver");
+    // The plugin is an ES module under a `.js` name.
+    std::fs::write(tmp.path().join("package.json"), r#"{"type":"module"}"#).expect("package");
+    let output = std::process::Command::new(node)
+        .arg(&driver)
+        .env(FILE_ENV, tmp.path().join("a.json"))
+        .env(TOKEN_ENV, "t")
+        .output()
+        .expect("node");
+    assert!(output.status.success(), "{output:?}");
+    let seen: Vec<Option<String>> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| parse(line.as_bytes(), "t").expect(line).session)
+        .collect();
+    let id = |n: &str| Some(format!("ses_{n}000000000"));
+    assert_eq!(seen, [id("a"), id("a"), id("a"), id("b"), id("b"), id("a")]);
+}
+
+/// Prints the status file after each change.
+const DRIVER_V1: &str = r#"
+import fs from "node:fs"
+const { AgentStudioStatus } = await import("./agent-studio.js")
+const { event } = await AgentStudioStatus()
+const [a, b, child] = ["a", "b", "c"].map((n) => "ses_" + n + "000000000")
+let last = ""
+for (const [type, properties] of [
+  ["session.created", { info: { id: a } }],
+  ["session.created", {}],
+  ["session.status", { sessionID: a, status: { type: "busy" } }],
+  ["session.created", { info: { id: child, parentID: a } }],
+  ["session.status", { sessionID: child, status: { type: "busy" } }],
+  ["session.status", { sessionID: child, status: { type: "idle" } }],
+  ["session.status", { sessionID: a, status: { type: "idle" } }],
+  ["session.updated", { info: { id: a } }],
+  ["session.status", { sessionID: b, status: { type: "retry", message: "x" } }],
+  ["session.status", { sessionID: b, status: { type: "idle" } }],
+  ["session.deleted", { info: { id: b } }],
+]) {
+  await event({ event: { type, properties } })
+  if (!fs.existsSync(new URL("./a.json", import.meta.url))) continue
+  const body = fs.readFileSync(new URL("./a.json", import.meta.url), "utf8")
+  if (body !== last) console.log((last = body))
+}
+"#;

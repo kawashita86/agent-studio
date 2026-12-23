@@ -10,6 +10,9 @@ delete process.env.AGENT_STUDIO_OPENCODE_STATUS_TOKEN
 
 const sessions = new Map() // sessionID -> session.status payload ({type: busy|retry, ...})
 const pending = new Map() // request id -> {sessionID, reason, text}
+const children = new Set() // sessions of subagents
+let ran = "" // the root session that was busy last
+let created = "" // the root session created last, for before any was busy
 let turns = 0
 let active = false
 let last = ""
@@ -40,7 +43,8 @@ function write() {
     active = false
     turns += 1
   }
-  const body = JSON.stringify({ ...now, turns, pid: process.pid, token: TOKEN })
+  const session = ran || created || undefined
+  const body = JSON.stringify({ ...now, turns, session, pid: process.pid, token: TOKEN })
   if (body === last) return
   const tmp = FILE + "." + process.pid + ".tmp"
   fs.writeFileSync(tmp, body)
@@ -62,8 +66,10 @@ function handle(event) {
   const p = event.properties || {}
   switch (event.type) {
     case "session.status":
-      if (p.status && (p.status.type === "busy" || p.status.type === "retry")) sessions.set(p.sessionID, p.status)
-      else {
+      if (p.status && (p.status.type === "busy" || p.status.type === "retry")) {
+        sessions.set(p.sessionID, p.status)
+        if (p.sessionID && !children.has(p.sessionID)) ran = p.sessionID
+      } else {
         sessions.delete(p.sessionID)
         // An idle session cannot be waiting for an answer. A new "busy" proves nothing: keep those.
         drop(p.sessionID)
@@ -73,8 +79,24 @@ function handle(event) {
       sessions.delete(p.sessionID)
       drop(p.sessionID)
       break
+    case "session.created":
+    case "session.updated": {
+      const info = p.info || {}
+      if (!info.id) return
+      if (info.parentID) {
+        children.add(info.id)
+        if (ran === info.id) ran = ""
+        if (created === info.id) created = ""
+        return
+      }
+      if (event.type !== "session.created") return
+      created = info.id
+      break
+    }
     case "session.deleted": {
       const id = p.sessionID || (p.info && p.info.id)
+      if (ran === id) ran = ""
+      if (created === id) created = ""
       sessions.delete(id)
       drop(id)
       break

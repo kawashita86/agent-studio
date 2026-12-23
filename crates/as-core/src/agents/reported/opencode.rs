@@ -12,8 +12,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{LiveReport, ReportedStatus};
+use crate::agents::providers::get_provider;
 use crate::overview::waiting_text::one_line;
 use crate::overview::{OverviewStatus, UsageLimit, WaitingReason};
+use crate::types::ProviderId;
 
 const PLUGIN: &str = include_str!("opencode.js");
 const PLUGIN_FILE: &str = "agent-studio.js";
@@ -46,6 +48,8 @@ pub struct Report {
     pub live: LiveReport,
     /// Turns finished since the process started.
     pub turns: u64,
+    /// The session the user talks in (1.x only: 2.x is given its id by the catalog search).
+    pub session: Option<String>,
 }
 
 impl OpencodeStatus {
@@ -160,6 +164,8 @@ struct Raw {
     limit: Option<Retry>,
     #[serde(default)]
     turns: u64,
+    #[serde(default)]
+    session: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +206,15 @@ fn is_limit(message: &str) -> bool {
     .any(|p| m.contains(p))
 }
 
+/// `value` when it is an OpenCode session id and nothing else: it goes on a command line.
+fn session_id(value: &Value) -> Option<String> {
+    let id = value.as_str()?;
+    let found = get_provider(ProviderId::Opencode)
+        .session_id_regex()?
+        .find(id)?;
+    (found.as_str() == id).then(|| id.to_string())
+}
+
 fn parse(bytes: &[u8], token: &str) -> Option<Report> {
     let raw: Raw = serde_json::from_slice(bytes).ok()?;
     if raw.token != token {
@@ -233,6 +248,7 @@ fn parse(bytes: &[u8], token: &str) -> Option<Report> {
             usage_limit,
         },
         turns: raw.turns,
+        session: raw.session.as_ref().and_then(session_id),
     })
 }
 

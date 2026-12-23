@@ -19,6 +19,7 @@ fn fake_manager() -> (AgentManager, FakePtyBackend) {
         startup: StartupOptions {
             title_settle: Duration::from_millis(10),
             echo_timeout: Duration::from_millis(50),
+            late_echo: Duration::ZERO,
             rename_gap: Duration::from_millis(50),
             ..Default::default()
         },
