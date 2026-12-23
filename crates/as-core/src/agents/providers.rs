@@ -9,7 +9,7 @@ use regex::Regex;
 
 use crate::types::{AgentState, ModelId, ProviderId};
 
-const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Claude prints `Session ID: <uuid>`. Hydra's pattern (`session[ _-]?id?[:=\s]+([a-z0-9-]{8,})`) also
 /// matched "session management" -> "management"; the id must now be a UUID.
@@ -84,8 +84,8 @@ pub fn get_provider(id: ProviderId) -> &'static Provider {
 }
 
 impl Provider {
-    /// CLI arguments for an interactive session.
-    pub fn build_args(&self, state: &AgentState) -> Vec<String> {
+    /// CLI arguments for an interactive session. `opencode_major` matters for OpenCode only.
+    pub fn build_args(&self, state: &AgentState, opencode_major: u32) -> Vec<String> {
         let mut args: Vec<String> = Vec::new();
         match self.id {
             ProviderId::Claude => {
@@ -110,7 +110,13 @@ impl Provider {
                 }
             }
             ProviderId::Opencode => {
-                args.extend(["--model".into(), state.model.clone()]);
+                if opencode_major >= 2 {
+                    // Without it 2.x talks to a shared service that lacks the agent's environment;
+                    // it has no `--model` (see `reported::opencode`).
+                    args.push("--standalone".into());
+                } else {
+                    args.extend(["--model".into(), state.model.clone()]);
+                }
                 if let Some(sid) = &state.session_id {
                     args.extend(["--session".into(), sid.clone()]);
                 }
@@ -263,11 +269,11 @@ mod tests {
     fn claude_args() {
         let p = get_provider(ProviderId::Claude);
         let mut s = state(ProviderId::Claude, "sonnet");
-        assert_eq!(p.build_args(&s), ["--model", "sonnet"]);
+        assert_eq!(p.build_args(&s, 1), ["--model", "sonnet"]);
         s.yolo = true;
         s.session_id = Some("abc-123".into());
         assert_eq!(
-            p.build_args(&s),
+            p.build_args(&s, 1),
             [
                 "--dangerously-skip-permissions",
                 "--model",
@@ -284,14 +290,14 @@ mod tests {
         let mut s = state(ProviderId::Codex, "gpt-5.3-codex");
         s.session_id = Some("codex-session-01".into());
         assert_eq!(
-            p.build_args(&s),
+            p.build_args(&s, 1),
             ["resume", "codex-session-01", "--model", "gpt-5.3-codex"]
         );
         s.session_id = None;
         s.yolo = true;
         s.reasoning_effort = Some("high".into());
         assert_eq!(
-            p.build_args(&s),
+            p.build_args(&s, 1),
             [
                 "--sandbox",
                 "workspace-write",
@@ -312,7 +318,7 @@ mod tests {
         s.yolo = true; // unsupported: ignored
         s.session_id = Some("ses_abcdef12".into());
         assert_eq!(
-            p.build_args(&s),
+            p.build_args(&s, 1),
             [
                 "--model",
                 "opencode/big-pickle",
@@ -321,6 +327,12 @@ mod tests {
             ]
         );
         assert_eq!(p.yolo_flag, None);
+        assert_eq!(
+            p.build_args(&s, 2),
+            ["--standalone", "--session", "ses_abcdef12"]
+        );
+        s.session_id = None;
+        assert_eq!(p.build_args(&s, 2), ["--standalone"]);
     }
 
     #[test]

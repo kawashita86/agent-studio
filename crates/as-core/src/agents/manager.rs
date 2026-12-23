@@ -30,16 +30,17 @@ use bytes::Bytes;
 use chrono::SecondsFormat;
 use parking_lot::Mutex;
 use regex::Regex;
-use tokio::runtime::Handle;
+use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::broadcast;
 
 use super::env::{EnvOverrides, build_agent_env_from_process, claude_profile_env};
 use super::model_detect::{detect_latest_model_from_terminal_output, strip_ansi};
+use super::opencode_version::VersionCache;
 use super::output::{AltScreenFilter, OutputBuffer};
 use super::providers::{PreflightResult, get_provider};
 use super::pty::{NativePtyBackend, PtyBackend, PtyControl, PtySpawnRequest};
 use super::reported::codex::{self, CodexTitle};
-use super::reported::opencode::{OpencodeStatus, Report, StatusFile};
+use super::reported::opencode::{self, OpencodeStatus, Report, StatusFile};
 use super::reported::{LiveReport, ReportedStatus};
 use super::shell::{ShellConfig, SpawnSpec, wrap_with_shell_current};
 use super::startup::{GateState, StartupOptions, TitleGate, TrustGate};
@@ -465,6 +466,8 @@ struct Shared {
     backend: Arc<dyn PtyBackend>,
     locator: Arc<dyn SessionLocator>,
     command_override: Option<CommandOverride>,
+    /// Read before every OpenCode spawn, outside the `inner` lock.
+    opencode_version: VersionCache,
     kill_grace: Duration,
     discovery: DiscoverySchedule,
     startup: StartupOptions,
@@ -700,6 +703,7 @@ impl Shared {
         let base_overrides = inner.env_overrides.clone();
         let status_line = inner.status_line.clone();
         let opencode_status = inner.opencode_status.clone();
+        let opencode_major = self.opencode_version.major();
         let m = &mut inner.agents[idx];
 
         m.last_exit_code = None;
@@ -719,9 +723,14 @@ impl Shared {
         let mut env = build_agent_env_from_process(&overrides);
         let reporter = match m.state.provider {
             ProviderId::Codex => Reporter::Codex(CodexTitle::default()),
-            ProviderId::Opencode => opencode_status
-                .and_then(|o| o.prepare(&id, &mut env))
-                .map_or(Reporter::None, |file| Reporter::Opencode(file, None)),
+            ProviderId::Opencode => {
+                let file = opencode_status
+                    .and_then(|o| o.prepare(&id, &mut env, opencode_major, &m.state.model));
+                if file.is_none() && opencode_major >= 2 {
+                    opencode::add_model(&mut env, &m.state.model);
+                }
+                file.map_or(Reporter::None, |file| Reporter::Opencode(file, None))
+            }
             ProviderId::Claude => Reporter::None,
         };
 
@@ -729,7 +738,7 @@ impl Shared {
         let (cmd, args) = match overridden {
             Some(spec) => (spec.cmd, spec.args),
             None => {
-                let mut args = provider.build_args(&m.state);
+                let mut args = provider.build_args(&m.state, opencode_major);
                 if m.state.provider == ProviderId::Claude
                     && let Some(status_line) = &status_line
                 {
@@ -848,6 +857,55 @@ impl Shared {
             self.spawn_discovery(&id, run_id);
         }
         SpawnOutcome::Spawned
+    }
+
+    // ── OpenCode version ────────────────────────────────────────────────────
+
+    /// Before a spawn, and never under the lock: learn the OpenCode version when one of the
+    /// agents `spawns` selects runs it. A process runs only for a new or changed program.
+    fn check_opencode_version(&self, spawns: impl Fn(&Managed) -> bool) {
+        if self.command_override.is_some() {
+            return;
+        }
+        let wanted = self
+            .inner
+            .lock()
+            .agents
+            .iter()
+            .any(|m| m.state.provider == ProviderId::Opencode && spawns(m));
+        if !wanted {
+            return;
+        }
+        let refresh = || self.refresh_opencode_version();
+        // Callers are synchronous but run on the daemon's async workers: hand their other tasks
+        // over while `--version` runs.
+        if Handle::try_current().is_ok_and(|h| h.runtime_flavor() == RuntimeFlavor::MultiThread) {
+            tokio::task::block_in_place(refresh);
+        } else {
+            refresh();
+        }
+    }
+
+    /// Blocks while `--version` runs; see [`VersionCache::refresh`].
+    fn refresh_opencode_version(&self) {
+        let (known, overrides) = {
+            let inner = self.inner.lock();
+            let known = inner.provider_paths.get(&ProviderId::Opencode).cloned();
+            (known, inner.env_overrides.clone())
+        };
+        let env = build_agent_env_from_process(&overrides);
+        // The same program the spawn will run: preflight's, else the one on the agents' PATH.
+        let path = known.map(std::path::PathBuf::from).or_else(|| {
+            let search = env
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                .map(|(_, v)| v.clone());
+            let cwd = std::env::current_dir().unwrap_or_default();
+            which::which_in(get_provider(ProviderId::Opencode).command, search, cwd).ok()
+        });
+        if let Some(path) = path {
+            self.opencode_version.refresh(&path, &env);
+        }
     }
 
     // ── startup input (held while Claude shows its trust dialog) ────────────
@@ -1199,6 +1257,7 @@ impl AgentManager {
             backend: options.backend,
             locator: options.locator,
             command_override: options.command_override,
+            opencode_version: VersionCache::default(),
             kill_grace: options.kill_grace,
             discovery: options.discovery,
             startup: options.startup,
@@ -1272,6 +1331,11 @@ impl AgentManager {
                 .lock()
                 .provider_paths
                 .insert(provider, path.clone());
+            if let (ProviderId::Opencode, Some(version)) = (provider, &result.version) {
+                self.shared
+                    .opencode_version
+                    .remember(std::path::Path::new(path), version);
+            }
             tracing::info!(%provider, %path, version = ?result.version, "preflight ok");
         } else {
             tracing::warn!(%provider, error = ?result.error, "preflight failed");
@@ -1297,6 +1361,10 @@ impl AgentManager {
             .await
             .map_err(|e| crate::git::GitError::Io(std::io::Error::other(e)))??;
             worktree = Some(made);
+        }
+        if payload.provider == ProviderId::Opencode && self.shared.command_override.is_none() {
+            let shared = self.shared.clone();
+            let _ = tokio::task::spawn_blocking(move || shared.refresh_opencode_version()).await;
         }
         let mut inner = self.shared.inner.lock();
         if inner.count_active(None) >= MAX_CONCURRENT_AGENTS_HARD_LIMIT {
@@ -1424,6 +1492,7 @@ impl AgentManager {
     /// is returned unchanged. `None` for an unknown agent.
     pub fn restart(&self, id: &str) -> Option<AgentState> {
         let shared = &self.shared;
+        shared.check_opencode_version(|m| m.state.id == id);
         let mut inner = shared.inner.lock();
         let idx = inner.idx(id)?;
         let previous = inner.agents[idx].state.status;
@@ -1560,6 +1629,8 @@ impl AgentManager {
     /// Inputs to one agent are serialized. Starts the process of a stopped/restored agent
     /// first (lazy spawn, like Hydra). False when the agent is unknown or cannot start.
     pub fn send_input(&self, id: &str, input: &str) -> bool {
+        self.shared
+            .check_opencode_version(|m| m.state.id == id && m.run.is_none());
         let mut inner = self.shared.inner.lock();
         let Some(idx) = inner.idx(id) else {
             return false;
@@ -1573,6 +1644,8 @@ impl AgentManager {
 
     /// Write raw bytes (keystrokes) to the PTY, starting the process when needed.
     pub fn send_raw_input(&self, id: &str, data: &[u8]) -> bool {
+        self.shared
+            .check_opencode_version(|m| m.state.id == id && m.run.is_none());
         let writer = {
             let mut inner = self.shared.inner.lock();
             let Some(idx) = inner.idx(id) else {
@@ -1761,6 +1834,8 @@ impl AgentManager {
 
     /// Submit `input` to every agent of `project_dir`; returns the ids it reached.
     pub fn broadcast(&self, project_dir: &str, input: &str) -> Vec<String> {
+        self.shared
+            .check_opencode_version(|m| m.state.project_dir == project_dir && m.run.is_none());
         let mut inner = self.shared.inner.lock();
         let mut sent = Vec::new();
         for idx in 0..inner.agents.len() {
@@ -2152,6 +2227,14 @@ mod tests {
         }
     }
 
+    /// The program preflight found, so tests never probe an OpenCode of this machine.
+    fn use_opencode(manager: &AgentManager, path: &str) {
+        let mut inner = manager.shared.inner.lock();
+        inner
+            .provider_paths
+            .insert(ProviderId::Opencode, path.into());
+    }
+
     async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
         for _ in 0..600 {
             if cond() {
@@ -2344,6 +2427,7 @@ mod tests {
         let backend = FakePtyBackend::new();
         let manager = manager_with(&backend);
         manager.set_opencode_status(Arc::new(status));
+        use_opencode(&manager, "/no/opencode");
         let mut events = manager.subscribe();
         let agent = manager
             .create(CreateAgentPayload {
@@ -2372,6 +2456,40 @@ mod tests {
             .filter(|e| matches!(e, AgentEvent::TurnFinished { .. }))
             .count();
         assert_eq!(finished, 1);
+    }
+
+    /// A 2.x gets its arguments and model on every way to a spawn, and an upgrade is noticed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opencode_is_started_by_its_installed_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("opencode");
+        let install = |version: &str| {
+            std::fs::write(&program, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        use_opencode(&manager, program.to_str().unwrap());
+        install("opencode v2.6.7");
+        let agent = manager
+            .create(CreateAgentPayload {
+                provider: ProviderId::Opencode,
+                model: "p/m".into(),
+                ..payload()
+            })
+            .await
+            .unwrap();
+        let args = |n: usize| backend.request(n).unwrap().args.join(" ");
+        assert!(args(0).ends_with("--standalone"), "{}", args(0));
+        assert!(!args(0).contains("--model"));
+        let env = backend.env_of(0);
+        assert_eq!(env["OPENCODE_CONFIG_CONTENT"], r#"{"model":"p/m"}"#);
+
+        install("1.19.60");
+        manager.restart(&agent.id).unwrap();
+        assert!(args(1).contains("--model p/m"), "{}", args(1));
     }
 
     #[tokio::test]
@@ -4089,6 +4207,7 @@ mod tests {
             },
             ..Default::default()
         });
+        use_opencode(&manager, "/no/opencode");
         manager
             .create(CreateAgentPayload {
                 provider: ProviderId::Opencode,
