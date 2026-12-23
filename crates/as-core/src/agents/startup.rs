@@ -1,75 +1,142 @@
-//! Gate for the automatic startup input of Claude agents (`/rename <name>`, the initial prompt).
+//! Gate for the automatic startup input (`/rename <name>`, the initial prompt) and for Chat messages
+//! sent while a CLI is not ready for them.
 //!
-//! Claude asks "Do you trust the files in this folder?" in a folder it has not seen yet, with
-//! **"No, exit" pre-selected**. Hydra writes `/rename <name>\r` 1.5 s after spawn, which presses
-//! Enter on "No, exit": the agent exits and ends `errored`. [`TrustGate`] watches the agent's output
-//! and holds those writes while the prompt is on screen:
+//! On first use the CLIs ask questions that Enter would answer for the user: Claude "Do you trust
+//! the files in this folder?" (with **"No, exit" pre-selected**), its MCP server approval, custom
+//! API key prompt and bypass-permissions warning, and Codex its folder question and Windows sandbox
+//! setup ([`DialogKind`]). [`TrustGate`] watches the agent's output and holds the writes meanwhile:
 //!
-//! 1. the prompt is detected in the (ANSI-stripped) output ([`contains_trust_prompt`]);
+//! 1. a dialog is detected in the (ANSI-stripped) output ([`contains_trust_prompt`]);
 //! 2. the user answers it (they press Enter or a digit; arrow keys only move the selection);
-//! 3. new output arrives that no longer shows the prompt (the dialog is gone and the real UI is
-//!    drawn); if the prompt shows up again (a redraw after an arrow key) the wait restarts;
+//! 3. new output arrives that no longer shows it (the real UI is drawn); if it shows up again (a
+//!    redraw) the wait restarts, and a dialog of another kind needs its own answer;
 //! 4. [`StartupOptions::trust_settle`] later the held writes go out.
 //!
-//! The same gate covers Claude's other first-run dialogs that Enter would answer for the user: the
-//! project MCP server approval ("New MCP server found in .mcp.json", default "Use this and all
-//! future MCP servers") and the custom API key prompt ("Detected a custom API key in your
-//! environment. Do you want to use this API key?"). They are matched by [`DIALOG_PHRASES`] and follow
-//! the same hold / answer / settle sequence (answer = Enter or a digit).
+//! A progress screen (Codex setting up its sandbox) holds the same way but needs no answer. It is
+//! over when the replayed screen no longer shows it ([`TrustGate::on_progress_screen`]).
 //!
-//! If that does not happen within [`StartupOptions::trust_timeout`] the writes are dropped (and
-//! logged); when the process exits they are dropped silently. Without a prompt the writes go out
-//! on Hydra's schedule, once the CLI printed anything (or after [`StartupOptions::no_output_grace`]).
+//! If nothing happens for [`StartupOptions::trust_timeout`] ([`StartupOptions::progress_timeout`]
+//! for progress) after the last sighting or answer, the writes are dropped (and logged); when the
+//! process exits they are dropped silently. Without a dialog, Claude is written to once it printed
+//! anything (or after [`StartupOptions::no_output_grace`]). Codex and OpenCode are ready when they
+//! set their own window title ([`TitleGate`]): Codex only does so once its composer is up.
+//!
+//! Once startup is over the gate is closed for good, so an agent that merely prints the words of a
+//! dialog is not held.
 
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
 
+use super::manager::CLAUDE_RENAME_DELAY;
 use super::model_detect::strip_ansi;
+use super::reported::ReportedStatus;
 use super::reported::osc::TitleParser;
+use crate::overview::{OverviewStatus, WaitingReason};
 
-/// Phrases of the first-run dialogs, compared after removing everything but letters and digits
-/// (the terminal UI may position words with cursor moves instead of spaces).
-const DIALOG_PHRASES: [&str; 12] = [
-    // Folder trust.
-    "trustthisfolder",
-    "trustthefilesinthisfolder",
-    "doyoutrust",
-    "isthisaprojectyou",
-    "yesitrust",
-    // Project MCP server approval (`.mcp.json`).
-    "newmcpserverfound",
-    "newmcpserversfound",
-    "usethisandallfuturemcpservers",
-    "continuewithoutusingthismcpserver",
-    "continuewithoutusingthesemcpservers",
-    // Custom API key prompt.
-    "detectedacustomapikey",
-    "doyouwanttousethisapikey",
-];
-/// Output kept to look for the prompt in (bytes).
+/// The questions an Enter would answer for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogKind {
+    FolderTrust,
+    McpApproval,
+    ApiKey,
+    BypassMode,
+    Sandbox,
+    /// Its setup failed: try again, do without, or quit.
+    SandboxFailed,
+}
+
+/// What a dialog or progress screen is recognised as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Dialog(DialogKind),
+    /// Work that takes no input ("Setting up sandbox...").
+    Progress,
+}
+
+impl Screen {
+    /// The status an agent shows while this screen holds it.
+    pub fn report(self) -> ReportedStatus {
+        let text = match self {
+            Screen::Progress => return ReportedStatus::plain(OverviewStatus::Working),
+            Screen::Dialog(DialogKind::FolderTrust) => "Trust this folder?",
+            Screen::Dialog(_) => "Answer the question in the terminal",
+        };
+        ReportedStatus {
+            status: OverviewStatus::NeedsYou,
+            waiting_reason: Some(WaitingReason::Other),
+            waiting_text: Some(text.to_string()),
+        }
+    }
+}
+
+/// Phrases of the screens, compared after removing everything but letters and digits (the terminal
+/// UI may position words with cursor moves instead of spaces).
+const PHRASES: [(&str, Screen); 21] = {
+    use DialogKind::{ApiKey, BypassMode, FolderTrust, McpApproval, Sandbox, SandboxFailed};
+    use Screen::{Dialog, Progress};
+    [
+        ("trustthisfolder", Dialog(FolderTrust)),
+        ("trustthefilesinthisfolder", Dialog(FolderTrust)),
+        ("doyoutrust", Dialog(FolderTrust)),
+        ("isthisaprojectyou", Dialog(FolderTrust)),
+        ("yesitrust", Dialog(FolderTrust)),
+        // Project MCP server approval (`.mcp.json`).
+        ("newmcpserverfound", Dialog(McpApproval)),
+        ("newmcpserversfound", Dialog(McpApproval)),
+        ("usethisandallfuturemcpservers", Dialog(McpApproval)),
+        ("continuewithoutusingthismcpserver", Dialog(McpApproval)),
+        ("continuewithoutusingthesemcpservers", Dialog(McpApproval)),
+        ("detectedacustomapikey", Dialog(ApiKey)),
+        ("doyouwanttousethisapikey", Dialog(ApiKey)),
+        // Not just "bypasspermissions": the footer of a bypass-mode session says that.
+        ("runninginbypasspermissionsmode", Dialog(BypassMode)),
+        ("yesiaccept", Dialog(BypassMode)),
+        ("setupdefaultsandbox", Dialog(Sandbox)),
+        ("usenonadminsandbox", Dialog(Sandbox)),
+        ("setupyoursandboxwithadministrator", Dialog(SandboxFailed)),
+        ("trysettingupadminsandbox", Dialog(SandboxFailed)),
+        ("usecodexwithnonadminsandbox", Dialog(SandboxFailed)),
+        ("settingupsandbox", Progress),
+        ("inputdisableduntilsetupcompletes", Progress),
+    ]
+};
+/// Output kept to look for the screens in (bytes).
 const TAIL_BYTES: usize = 8192;
-/// Visible characters the output after the answer needs before the dialog counts as gone.
+/// Visible characters that count as something drawn (a dialog is gone, a window is coming up).
 const MIN_VISIBLE_AFTER_ANSWER: usize = 40;
 
 static NON_ALNUM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}]+").expect("static regex"));
+/// Window titles and other OSC strings are not drawn; `strip_ansi` leaves their text.
+static OSC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)?").expect("static regex"));
 
 /// Timing knobs (tests shrink them).
 #[derive(Debug, Clone, Copy)]
 pub struct StartupOptions {
     /// Wait after the dialog disappeared before writing.
     pub trust_settle: Duration,
-    /// Give up (drop the startup input) when the dialog is still unanswered after this long.
+    /// Give up (drop the startup input) when a dialog is still unanswered this long after it was
+    /// last seen or answered.
     pub trust_timeout: Duration,
+    /// The same while a progress screen was the last thing seen: its spinner may redraw one glyph.
+    pub progress_timeout: Duration,
+    /// How often the screen is replayed to see whether a progress screen is over.
+    pub progress_check: Duration,
     /// How often the held writes re-check the gate.
     pub poll: Duration,
-    /// Without any output from the CLI, write anyway after this long.
+    /// Claude: without any output from the CLI, write anyway after this long.
     pub no_output_grace: Duration,
-    /// OpenCode: wait after its first title before writing, and for that title at most this long.
+    /// Codex and OpenCode: wait after their title before writing.
     pub title_settle: Duration,
+    /// Without a title, wait this long after something visible was drawn.
     pub title_timeout: Duration,
+    /// Without a title or anything visible (first-run installs), wait at most this long.
+    pub blank_timeout: Duration,
+    /// Least time between writing `/rename` and the next input.
+    pub rename_gap: Duration,
 }
 
 impl Default for StartupOptions {
@@ -77,27 +144,51 @@ impl Default for StartupOptions {
         Self {
             trust_settle: Duration::from_millis(1500),
             trust_timeout: Duration::from_secs(300),
+            progress_timeout: Duration::from_secs(900),
+            progress_check: Duration::from_secs(1),
             poll: Duration::from_millis(100),
             no_output_grace: Duration::from_secs(10),
             title_settle: Duration::from_millis(500),
             title_timeout: Duration::from_secs(20),
+            blank_timeout: Duration::from_secs(120),
+            rename_gap: CLAUDE_RENAME_DELAY,
         }
     }
 }
 
-/// Is one of Claude's first-run dialogs ("do you trust this folder", MCP server approval, custom
-/// API key), or Codex's folder question, in `raw` (terminal output, escapes allowed)?
-pub fn contains_trust_prompt(raw: &str) -> bool {
+/// The screen shown last in `raw` (terminal output, escapes allowed).
+fn detect(raw: &str) -> Option<Screen> {
     let plain = strip_ansi(raw).to_lowercase();
     let squashed = NON_ALNUM.replace_all(&plain, "");
-    DIALOG_PHRASES.iter().any(|p| squashed.contains(p))
+    PHRASES
+        .iter()
+        .filter_map(|(p, s)| squashed.rfind(p).map(|at| (at, *s)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, s)| s)
+}
+
+/// Is a first-run dialog or setup screen of Claude or Codex in `raw`?
+pub fn contains_trust_prompt(raw: &str) -> bool {
+    detect(raw).is_some()
 }
 
 fn visible_chars(raw: &str) -> usize {
-    strip_ansi(raw)
+    strip_ansi(&OSC.replace_all(raw, ""))
         .chars()
         .filter(|c| c.is_alphanumeric())
         .count()
+}
+
+fn push_tail(tail: &mut Vec<u8>, data: &[u8]) {
+    tail.extend_from_slice(data);
+    if tail.len() > TAIL_BYTES {
+        let cut = tail.len() - TAIL_BYTES;
+        tail.drain(..cut);
+    }
+}
+
+fn elapsed(now_ms: u64, since_ms: u64) -> Duration {
+    Duration::from_millis(now_ms.saturating_sub(since_ms))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,84 +205,208 @@ pub enum GateState {
 #[derive(Debug)]
 pub struct TrustGate {
     started_ms: u64,
-    /// Output since the last user input (or the whole run before the first one), raw bytes.
+    /// Output since the last sighting or answer, raw bytes.
     tail: Vec<u8>,
     saw_output: bool,
-    prompt_seen: bool,
-    answered: bool,
+    /// The dialog or progress screen seen last.
+    seen: Option<Screen>,
+    /// The kind the user answered; a redraw of it needs no second answer.
+    answered: Option<DialogKind>,
+    /// When a screen was last seen or answered.
+    active_ms: u64,
+    /// When the screen was last replayed for a progress screen.
+    checked_ms: u64,
     cleared_at: Option<u64>,
+    /// Codex: a title that arrived after the screen (its composer is up).
+    titled_at: Option<u64>,
+    /// Codex: its title tells that it is ready.
+    titles: Option<TitleGate>,
+    /// Startup input is still to be written; only then does the manager close the gate.
+    startup_pending: bool,
+    closed: bool,
 }
 
 impl TrustGate {
+    /// Claude.
     pub fn new(now_ms: u64) -> Self {
         Self {
             started_ms: now_ms,
             tail: Vec::new(),
             saw_output: false,
-            prompt_seen: false,
-            answered: false,
+            seen: None,
+            answered: None,
+            active_ms: now_ms,
+            checked_ms: now_ms,
             cleared_at: None,
+            titled_at: None,
+            titles: None,
+            startup_pending: false,
+            closed: false,
         }
     }
 
-    /// The trust dialog was seen and the user has not got past it yet.
+    pub fn codex(now_ms: u64) -> Self {
+        Self {
+            titles: Some(TitleGate::codex(now_ms)),
+            ..Self::new(now_ms)
+        }
+    }
+
+    /// There is startup input: [`Self::close`] is called once it is written.
+    pub fn expect_startup(&mut self) {
+        self.startup_pending = true;
+    }
+
+    /// Startup is over: nothing holds any more.
+    pub fn close(&mut self) {
+        self.closed = true;
+        self.tail = Vec::new();
+    }
+
+    /// A dialog or progress screen was seen and the agent has not got past it yet.
     pub fn holding(&self) -> bool {
-        self.prompt_seen && self.cleared_at.is_none()
+        !self.closed && self.seen.is_some() && self.cleared_at.is_none()
+    }
+
+    /// Input must wait for [`Self::poll`]: a screen was seen during startup, or Codex is starting.
+    pub fn blocks_messages(&self) -> bool {
+        !self.closed && (self.seen.is_some() || self.titles.is_some())
+    }
+
+    /// Is it time to look whether the progress screen is still there?
+    pub fn progress_check_due(&mut self, now_ms: u64, options: &StartupOptions) -> bool {
+        let due = self.holding()
+            && self.seen == Some(Screen::Progress)
+            && elapsed(now_ms, self.checked_ms) >= options.progress_check;
+        if due {
+            self.checked_ms = now_ms;
+        }
+        due
+    }
+
+    /// `screen`: what the terminal shows now. Without the progress text the work is over.
+    pub fn on_progress_screen(&mut self, screen: &str, now_ms: u64) {
+        if !self.holding() || self.seen != Some(Screen::Progress) {
+            return;
+        }
+        match detect(screen) {
+            Some(Screen::Progress) => self.active_ms = now_ms,
+            // The question about a failed setup.
+            Some(dialog) => {
+                self.seen = Some(dialog);
+                self.active_ms = now_ms;
+            }
+            None => self.cleared_at = Some(now_ms),
+        }
+    }
+
+    /// What the user (a dialog) or the agent (progress) is busy with right now.
+    pub fn waiting_on(&self) -> Option<Screen> {
+        let screen = self.seen.filter(|_| self.holding())?;
+        match screen {
+            Screen::Dialog(kind) if self.answered == Some(kind) => None,
+            _ => Some(screen),
+        }
     }
 
     pub fn on_output(&mut self, data: &[u8], now_ms: u64) {
-        if data.is_empty() {
+        if data.is_empty() || self.closed {
             return;
         }
         self.saw_output = true;
-        self.tail.extend_from_slice(data);
-        if self.tail.len() > TAIL_BYTES {
-            let cut = self.tail.len() - TAIL_BYTES;
-            self.tail.drain(..cut);
-        }
+        let titled = self
+            .titles
+            .as_mut()
+            .is_some_and(|t| t.on_output(data, now_ms));
+        push_tail(&mut self.tail, data);
         let text = String::from_utf8_lossy(&self.tail);
-        if contains_trust_prompt(&text) {
+        if let Some(screen) = detect(&text) {
             // (Re)drawn: still on screen. Forget the text so a later chunk is judged on its own.
-            self.prompt_seen = true;
+            match screen {
+                Screen::Dialog(kind) if self.answered == Some(kind) => {}
+                // Work started by an answer uses it up: the same question may come again.
+                _ => self.answered = None,
+            }
+            if screen == Screen::Progress && self.seen != Some(screen) {
+                self.checked_ms = now_ms;
+            }
+            self.seen = Some(screen);
+            self.active_ms = now_ms;
             self.cleared_at = None;
+            self.titled_at = None;
             self.tail.clear();
-        } else if self.prompt_seen
-            && self.answered
-            && self.cleared_at.is_none()
-            && visible_chars(&text) >= MIN_VISIBLE_AFTER_ANSWER
-        {
-            self.cleared_at = Some(now_ms);
+            return;
+        }
+        let past = match self.seen {
+            Some(Screen::Dialog(kind)) => self.answered == Some(kind),
+            // Its clock keeps drawing and Codex has its title by then: see `on_progress_screen`.
+            Some(Screen::Progress) | None => false,
+        };
+        if past {
+            if titled {
+                self.titled_at.get_or_insert(now_ms);
+                self.cleared_at.get_or_insert(now_ms);
+            } else if self.cleared_at.is_none() && visible_chars(&text) >= MIN_VISIBLE_AFTER_ANSWER
+            {
+                self.cleared_at = Some(now_ms);
+            }
+        }
+        if titled && !self.startup_pending && !self.holding() {
+            self.close();
         }
     }
 
-    /// The user sent `data` to the agent (keys, paste or a submitted message). Enter or a digit
-    /// answers the dialog; arrow keys and other keys do not.
-    pub fn on_user_input(&mut self, data: &[u8]) {
-        let answers = data
-            .iter()
-            .any(|b| matches!(b, b'\r' | b'\n' | b'1'..=b'9'));
-        if answers && self.prompt_seen && self.cleared_at.is_none() {
-            self.answered = true;
-            // Only what the agent prints from now on tells whether the dialog is gone.
-            self.tail.clear();
+    /// The user sent `data` to the agent (keys or paste). Enter or a digit answers a dialog; arrow
+    /// keys and other keys do not.
+    pub fn on_user_input(&mut self, data: &[u8], now_ms: u64) {
+        if self.closed {
+            return;
+        }
+        if self.holding() {
+            let answers = data
+                .iter()
+                .any(|b| matches!(b, b'\r' | b'\n' | b'1'..=b'9'));
+            if answers && let Some(Screen::Dialog(kind)) = self.seen {
+                self.answered = Some(kind);
+                self.active_ms = now_ms;
+                // Only what the agent prints from now on tells whether the dialog is gone.
+                self.tail.clear();
+            }
+        } else if !self.startup_pending && self.saw_output && data.contains(&b'\r') {
+            self.close();
         }
     }
 
     pub fn poll(&self, now_ms: u64, options: &StartupOptions) -> GateState {
-        let waited = Duration::from_millis(now_ms.saturating_sub(self.started_ms));
-        if !self.prompt_seen {
-            return if self.saw_output || waited >= options.no_output_grace {
+        if self.closed {
+            return GateState::Proceed;
+        }
+        let Some(screen) = self.seen else {
+            return match &self.titles {
+                Some(titles) => titles.poll(now_ms, options),
+                None if self.saw_output
+                    || elapsed(now_ms, self.started_ms) >= options.no_output_grace =>
+                {
+                    GateState::Proceed
+                }
+                None => GateState::Wait,
+            };
+        };
+        if let Some(at) = self.cleared_at {
+            let titled = self
+                .titled_at
+                .is_some_and(|t| elapsed(now_ms, t) >= options.title_settle);
+            return if titled || elapsed(now_ms, at) >= options.trust_settle {
                 GateState::Proceed
             } else {
                 GateState::Wait
             };
         }
-        if let Some(at) = self.cleared_at
-            && Duration::from_millis(now_ms.saturating_sub(at)) >= options.trust_settle
-        {
-            return GateState::Proceed;
-        }
-        if waited >= options.trust_timeout {
+        let limit = match screen {
+            Screen::Progress => options.progress_timeout,
+            Screen::Dialog(_) => options.trust_timeout,
+        };
+        if elapsed(now_ms, self.active_ms) >= limit {
             GateState::Expired
         } else {
             GateState::Wait
@@ -199,39 +414,95 @@ impl TrustGate {
     }
 }
 
-/// Holds the startup input of OpenCode until its window is up: it needs seconds to start (5 s
-/// measured with 1.19.6), sets its title then, and loses what was typed before.
+/// Is this window title the path or command line of a program? ConPTY on Windows sets such a title
+/// as soon as the program starts, long before it is ready.
+fn looks_like_program(title: &str) -> bool {
+    const EXTENSIONS: [&str; 4] = [".exe", ".cmd", ".bat", ".ps1"];
+    let t = title.trim().to_ascii_lowercase();
+    // A project folder may be called `example.com`: that extension counts in a path only.
+    let path =
+        t.contains(['\\', '/']) && (t.contains(".com") || EXTENSIONS.iter().any(|e| t.contains(e)));
+    path || EXTENSIONS.iter().any(|e| t.ends_with(e)) || t == "npm" || t.starts_with("npm ")
+}
+
+/// Is this a title the CLI set itself once its window is up?
+fn opencode_title(title: &str) -> bool {
+    let title = title.trim();
+    title == "OpenCode" || title.starts_with("OC | ")
+}
+
+fn codex_title(title: &str) -> bool {
+    !title.trim().is_empty() && !looks_like_program(title)
+}
+
+/// Waits for the window title of a CLI that needs seconds to start and loses what was typed before
+/// (OpenCode: 5 s measured with 1.19.6, much longer on its first run).
 #[derive(Debug)]
 pub struct TitleGate {
     started_ms: u64,
     parser: TitleParser,
+    accepts: fn(&str) -> bool,
+    /// Codex asks about its sandbox right after it set its title: leave it time for that.
+    slow: bool,
     seen_at: Option<u64>,
+    /// Output until something visible was drawn.
+    drawn: Vec<u8>,
+    visible_at: Option<u64>,
 }
 
 impl TitleGate {
-    pub fn new(now_ms: u64) -> Self {
+    pub fn opencode(now_ms: u64) -> Self {
+        Self::new(now_ms, opencode_title)
+    }
+
+    fn codex(now_ms: u64) -> Self {
+        Self {
+            slow: true,
+            ..Self::new(now_ms, codex_title)
+        }
+    }
+
+    fn new(now_ms: u64, accepts: fn(&str) -> bool) -> Self {
         Self {
             started_ms: now_ms,
             parser: TitleParser::default(),
+            accepts,
+            slow: false,
             seen_at: None,
+            drawn: Vec::new(),
+            visible_at: None,
         }
     }
 
-    pub fn on_output(&mut self, data: &[u8], now_ms: u64) {
-        if self.seen_at.is_none() {
-            let mut seen = false;
-            self.parser
-                .feed(data, &mut |t| seen |= !t.trim().is_empty());
-            self.seen_at = seen.then_some(now_ms);
+    /// Returns whether `data` set a title of the CLI.
+    pub fn on_output(&mut self, data: &[u8], now_ms: u64) -> bool {
+        let accepts = self.accepts;
+        let mut titled = false;
+        self.parser.feed(data, &mut |t| titled |= accepts(&t));
+        if titled {
+            self.seen_at.get_or_insert(now_ms);
         }
+        if self.visible_at.is_none() {
+            push_tail(&mut self.drawn, data);
+            if visible_chars(&String::from_utf8_lossy(&self.drawn)) >= MIN_VISIBLE_AFTER_ANSWER {
+                self.visible_at = Some(now_ms);
+                self.drawn = Vec::new();
+            }
+        }
+        titled
     }
 
     pub fn poll(&self, now_ms: u64, options: &StartupOptions) -> GateState {
-        let since = |t: u64| Duration::from_millis(now_ms.saturating_sub(t));
-        let ready = match self.seen_at {
-            Some(at) => since(at) >= options.title_settle,
+        let settle = if self.slow {
+            options.trust_settle
+        } else {
+            options.title_settle
+        };
+        let ready = match (self.seen_at, self.visible_at) {
+            (Some(at), _) => elapsed(now_ms, at) >= settle,
             // The user may have switched titles off.
-            None => since(self.started_ms) >= options.title_timeout,
+            (None, Some(at)) => elapsed(now_ms, at) >= options.title_timeout,
+            (None, None) => elapsed(now_ms, self.started_ms) >= options.blank_timeout,
         };
         if ready {
             GateState::Proceed
@@ -242,190 +513,4 @@ impl TitleGate {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const PROMPT: &str = "\x1b[1m Do you trust the files in this folder?\x1b[0m\r\n \x1b[36m\u{276f} 1. Yes, I trust this folder\x1b[0m\r\n   2. No, exit\r\n";
-    const MAIN_UI: &str = "\x1b[2J\x1b[H\u{256d}\u{2500} Welcome to Claude Code \u{2500}\u{256e}\r\n> Try \"how does this project work?\"\r\n? for shortcuts";
-
-    #[test]
-    fn the_title_gate_waits_for_the_first_title() {
-        let mut gate = TitleGate::new(0);
-        gate.on_output(b"\x1b[?2004h", 100);
-        assert_eq!(gate.poll(5_000, &opts()), GateState::Wait);
-        gate.on_output(b"\x1b]0;Open", 5_300);
-        gate.on_output(b"Code\x07", 5_300);
-        assert_eq!(gate.poll(5_700, &opts()), GateState::Wait);
-        assert_eq!(gate.poll(5_800, &opts()), GateState::Proceed);
-        assert_eq!(TitleGate::new(0).poll(20_000, &opts()), GateState::Proceed);
-    }
-
-    #[test]
-    fn recognises_codexs_folder_question() {
-        for text in [
-            "Folder access\r\n Trust this folder? Codex can read, edit, and run files here",
-            "Do you trust the contents of this directory? Working with untrusted contents",
-        ] {
-            assert!(contains_trust_prompt(text));
-        }
-    }
-
-    fn opts() -> StartupOptions {
-        StartupOptions::default()
-    }
-
-    #[test]
-    fn recognises_the_dialog_in_its_wordings_and_escape_styles() {
-        assert!(contains_trust_prompt(PROMPT));
-        assert!(contains_trust_prompt(
-            "Is this a project you created or one you trust?"
-        ));
-        assert!(contains_trust_prompt(
-            "Quick safety check: Is this a project you trust?"
-        ));
-        assert!(contains_trust_prompt("DO YOU TRUST this workspace"));
-        // Words placed with cursor moves instead of spaces.
-        assert!(contains_trust_prompt(
-            "Yes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder"
-        ));
-        assert!(!contains_trust_prompt(MAIN_UI));
-        assert!(!contains_trust_prompt(
-            "I trust my tests; session management"
-        ));
-    }
-
-    #[test]
-    fn without_a_prompt_it_proceeds_once_the_cli_printed_something() {
-        let mut g = TrustGate::new(0);
-        assert_eq!(
-            g.poll(1500, &opts()),
-            GateState::Wait,
-            "nothing printed yet"
-        );
-        g.on_output(MAIN_UI.as_bytes(), 1000);
-        assert_eq!(g.poll(1500, &opts()), GateState::Proceed);
-        // A silent CLI is written to after the grace period.
-        assert_eq!(TrustGate::new(0).poll(10_000, &opts()), GateState::Proceed);
-    }
-
-    #[test]
-    fn holds_while_the_prompt_is_unanswered_and_expires() {
-        let mut g = TrustGate::new(0);
-        g.on_output(PROMPT.as_bytes(), 500);
-        assert!(g.holding());
-        assert_eq!(g.poll(1500, &opts()), GateState::Wait);
-        assert_eq!(g.poll(60_000, &opts()), GateState::Wait);
-        assert_eq!(g.poll(300_000, &opts()), GateState::Expired);
-    }
-
-    #[test]
-    fn output_without_user_input_never_releases_the_hold() {
-        let mut g = TrustGate::new(0);
-        g.on_output(PROMPT.as_bytes(), 500);
-        g.on_output(MAIN_UI.as_bytes(), 800);
-        assert!(g.holding());
-        assert_eq!(g.poll(20_000, &opts()), GateState::Wait);
-    }
-
-    #[test]
-    fn released_after_the_answer_new_output_and_the_settle_time() {
-        let mut g = TrustGate::new(0);
-        g.on_output(PROMPT.as_bytes(), 500);
-        g.on_user_input(b"\r");
-        assert_eq!(g.poll(2000, &opts()), GateState::Wait, "no new output yet");
-        g.on_output(MAIN_UI.as_bytes(), 3000);
-        assert!(!g.holding());
-        assert_eq!(g.poll(3000, &opts()), GateState::Wait, "settling");
-        assert_eq!(g.poll(4499, &opts()), GateState::Wait);
-        assert_eq!(g.poll(4500, &opts()), GateState::Proceed);
-    }
-
-    #[test]
-    fn a_redraw_of_the_prompt_restarts_the_wait() {
-        let mut g = TrustGate::new(0);
-        g.on_output(PROMPT.as_bytes(), 500);
-        g.on_user_input(b"\x1b[B"); // Down only moves the selection
-        g.on_output(PROMPT.as_bytes(), 600);
-        g.on_output(MAIN_UI.as_bytes(), 650); // (even unrelated output is not an answer)
-        assert!(g.holding());
-        g.on_user_input(b"\r"); // Enter
-        g.on_output(b"\x1b[2K", 700); // a few escapes are not the main UI yet
-        assert!(g.holding());
-        g.on_output(MAIN_UI.as_bytes(), 800);
-        assert!(!g.holding());
-        // Late redraw of the dialog during the settle time resets it.
-        g.on_output(PROMPT.as_bytes(), 1000);
-        assert!(g.holding());
-        g.on_output(MAIN_UI.as_bytes(), 1100);
-        assert_eq!(g.poll(2599, &opts()), GateState::Wait);
-        assert_eq!(g.poll(2600, &opts()), GateState::Proceed);
-    }
-
-    #[test]
-    fn prompt_split_across_chunks_is_found() {
-        let mut g = TrustGate::new(0);
-        g.on_output(b"\x1b[1mDo you tr", 10);
-        assert!(!g.holding());
-        g.on_output(b"ust the files in this folder?", 20);
-        assert!(g.holding());
-    }
-
-    #[test]
-    fn user_input_before_the_prompt_does_not_count_as_an_answer() {
-        let mut g = TrustGate::new(0);
-        g.on_user_input(b"\r");
-        g.on_output(PROMPT.as_bytes(), 500);
-        g.on_output(MAIN_UI.as_bytes(), 600);
-        assert!(g.holding());
-    }
-
-    const MCP_PROMPT: &str = "\x1b[1m New MCP server found in .mcp.json: studio\x1b[0m\r\n\r\n \x1b[36m\u{276f} 1. Use this and all future MCP servers in this project\x1b[0m\r\n   2. Use this MCP server\r\n   3. Continue without using this MCP server\r\n";
-    const API_KEY_PROMPT: &str = "Detected a custom API key in your environment\r\nsk-ant-...xyz\r\nDo you want to use this API key?\r\n \u{276f} 1. Yes\r\n   2. No (recommended)\r\n";
-
-    #[test]
-    fn recognises_the_mcp_approval_and_api_key_dialogs() {
-        assert!(contains_trust_prompt(MCP_PROMPT));
-        assert!(contains_trust_prompt(
-            "3 new MCP servers found in .mcp.json"
-        ));
-        assert!(contains_trust_prompt(
-            "Continue\x1b[1Cwithout\x1b[1Cusing\x1b[1Cthese\x1b[1CMCP\x1b[1Cservers"
-        ));
-        assert!(contains_trust_prompt(API_KEY_PROMPT));
-        // Talking about MCP servers is not the dialog.
-        assert!(!contains_trust_prompt(
-            "You can add an MCP server with `claude mcp add`; my API key is set."
-        ));
-        assert!(!contains_trust_prompt(MAIN_UI));
-    }
-
-    #[test]
-    fn the_mcp_dialog_holds_the_startup_input_until_answered() {
-        let mut g = TrustGate::new(0);
-        g.on_output(MCP_PROMPT.as_bytes(), 500);
-        assert!(g.holding());
-        assert_eq!(g.poll(5_000, &opts()), GateState::Wait);
-        // Moving the selection is not an answer.
-        g.on_user_input(b"\x1b[B");
-        g.on_output(MCP_PROMPT.as_bytes(), 5_100);
-        assert!(g.holding());
-        g.on_user_input(b"\r");
-        g.on_output(MAIN_UI.as_bytes(), 6_000);
-        assert!(!g.holding());
-        assert_eq!(g.poll(7_499, &opts()), GateState::Wait);
-        assert_eq!(g.poll(7_500, &opts()), GateState::Proceed);
-    }
-
-    #[test]
-    fn the_api_key_dialog_holds_and_expires_like_the_trust_dialog() {
-        let mut g = TrustGate::new(0);
-        g.on_output(API_KEY_PROMPT.as_bytes(), 100);
-        assert!(g.holding());
-        assert_eq!(g.poll(299_999, &opts()), GateState::Wait);
-        assert_eq!(g.poll(300_000, &opts()), GateState::Expired);
-        // A digit answers it.
-        g.on_user_input(b"2");
-        g.on_output(MAIN_UI.as_bytes(), 400_000);
-        assert_eq!(g.poll(401_500, &opts()), GateState::Proceed);
-    }
-}
+mod tests;

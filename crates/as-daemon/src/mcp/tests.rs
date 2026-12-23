@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use as_core::agents::fake_pty::FakePtyBackend;
 use as_core::agents::{AgentManager, ManagerOptions};
+use as_core::agents::{StartupOptions, fake_pty::FakePtyBackend};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig, ProtocolVersion};
 use rmcp::transport::StreamableHttpClientTransport;
@@ -15,6 +15,12 @@ fn fake_manager() -> (AgentManager, FakePtyBackend) {
     let backend = FakePtyBackend::new();
     let manager = AgentManager::with_options(ManagerOptions {
         backend: Arc::new(backend.clone()),
+        // A prompt waits behind the new agent's `/rename`; the fake CLI prints nothing.
+        startup: StartupOptions {
+            no_output_grace: Duration::from_millis(50),
+            rename_gap: Duration::from_millis(50),
+            ..Default::default()
+        },
         ..Default::default()
     });
     (manager, backend)
