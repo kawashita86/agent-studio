@@ -185,11 +185,18 @@ impl Provider {
     pub async fn preflight(&self) -> PreflightResult {
         let command = self.command;
         let Ok(path) = which::which(command) else {
+            let name = match self.id {
+                ProviderId::Claude => "Claude",
+                ProviderId::Codex => "Codex",
+                ProviderId::Opencode => "OpenCode",
+            };
+            let error = super::blocked::blocked_error(command, name)
+                .unwrap_or_else(|| self.missing_error.into());
             return PreflightResult {
                 ok: false,
                 path: None,
                 version: None,
-                error: Some(self.missing_error.into()),
+                error: Some(error),
             };
         };
         let path = path.to_string_lossy().into_owned();
