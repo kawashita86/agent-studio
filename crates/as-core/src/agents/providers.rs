@@ -163,17 +163,11 @@ impl Provider {
                 args
             }
             ProviderId::Opencode => {
-                let mut args = vec![
-                    s("-p"),
-                    s(prompt),
-                    s("--output-format"),
-                    s("text"),
-                    s("--model"),
-                    model.clone(),
-                ];
+                let mut args = vec![s("run"), s("--model"), model.clone()];
                 if let Some(sid) = resume_session_id {
                     args.extend([s("--session"), s(sid)]);
                 }
+                args.extend([s("--"), s(prompt)]);
                 args
             }
         }
@@ -373,16 +367,7 @@ mod tests {
         );
         assert_eq!(
             get_provider(ProviderId::Opencode).build_headless_args(&m, "do it", Some("sid"), None),
-            [
-                "-p",
-                "do it",
-                "--output-format",
-                "text",
-                "--model",
-                "m",
-                "--session",
-                "sid"
-            ]
+            ["run", "--model", "m", "--session", "sid", "--", "do it"]
         );
     }
 

@@ -43,6 +43,7 @@ use super::reported::codex::CodexTitle;
 use super::reported::opencode::{OpencodeStatus, Report, StatusFile};
 use super::shell::{ShellConfig, SpawnSpec, wrap_with_shell_current};
 use super::startup::{GateState, StartupOptions, TrustGate};
+use super::submit::{self, PasteMode};
 use super::usage_limit::{self, ScreenLimit};
 use crate::overview::permission_prompt::{
     PermissionPrompt, RENDER_TAIL_BYTES, detect_in_output, render_rows,
@@ -60,8 +61,7 @@ use crate::workspace::PersistedWorkspaceAgent;
 
 /// SIGTERM, then SIGKILL after this long.
 pub const GRACEFUL_KILL_TIMEOUT: Duration = Duration::from_millis(5000);
-/// Pause between the text and the `\r` of a submitted input (and the second `\r` for Claude).
-pub const INPUT_SUBMIT_DELAY: Duration = Duration::from_millis(100);
+pub use super::submit::INPUT_SUBMIT_DELAY;
 pub const DEFAULT_PTY_COLS: u16 = 120;
 pub const DEFAULT_PTY_ROWS: u16 = 30;
 /// A running agent with no output for this long is "waiting".
@@ -329,6 +329,7 @@ struct Run {
     gate: Option<TrustGate>,
     reporter: Reporter,
     limit: LimitCache,
+    paste_mode: PasteMode,
 }
 
 /// How this process tells its status itself (Claude's session registry is read by the tracker).
@@ -587,6 +588,7 @@ impl Shared {
                 tracing::info!(agent = %id, holding = gate.holding(), "Claude trust prompt state changed");
             }
         }
+        run.paste_mode.feed(data);
         if let Reporter::Codex(title) = &mut run.reporter {
             let change = title.feed(data);
             if change.status {
@@ -780,6 +782,7 @@ impl Shared {
             gate: (m.state.provider == ProviderId::Claude).then(|| TrustGate::new(now_ms())),
             reporter,
             limit: LimitCache::default(),
+            paste_mode: PasteMode::default(),
         });
         m.stop_requested = false;
         m.state.pid = process.pid;
@@ -1061,7 +1064,7 @@ impl Shared {
         m.state.last_activity_at = now_iso();
         let lock = m.input_lock.clone();
         let id = m.state.id.clone();
-        let claude = m.state.provider == ProviderId::Claude;
+        let provider = m.state.provider;
         let shared = self.clone();
         self.handle.spawn(async move {
             let _turn = lock.lock().await;
@@ -1069,24 +1072,27 @@ impl Shared {
                 return;
             }
             let hint = input.trim();
-            if !hint.is_empty() {
+            let mut paste_mode = false;
+            {
                 let mut inner = shared.inner.lock();
                 if let Some(i) = inner.idx(&id) {
                     let m = &mut inner.agents[i];
-                    if m.state.session_id.is_none() {
+                    paste_mode = m.run.as_ref().is_some_and(|r| r.paste_mode.on());
+                    if !hint.is_empty() && m.state.session_id.is_none() {
                         m.latest_user_prompt =
                             Some(hint.chars().take(SESSION_HINT_MAX_LENGTH).collect());
                     }
                 }
             }
-            write_pty(&writer, input.as_bytes());
-            tokio::time::sleep(INPUT_SUBMIT_DELAY).await;
+            let (typed, delay) = submit::typed(provider, &input, paste_mode, cfg!(windows));
+            write_pty(&writer, typed.as_bytes());
+            tokio::time::sleep(delay).await;
             if !shared.run_is_current(&id, run_id) {
                 return;
             }
             write_pty(&writer, b"\r");
             // Claude shows long/pasted input as "[Pasted text ...]" and needs a second Enter.
-            if claude {
+            if provider == ProviderId::Claude {
                 tokio::time::sleep(INPUT_SUBMIT_DELAY).await;
                 if !shared.run_is_current(&id, run_id) {
                     return;
@@ -1525,7 +1531,8 @@ impl AgentManager {
 
     // ── input ───────────────────────────────────────────────────────────────
 
-    /// Submit a message: text, 100 ms, Enter (and for Claude another Enter after 100 ms).
+    /// Submit a message: text, a pause, Enter (and for Claude another Enter after 100 ms). How the
+    /// text is typed and how long the pause is: [`submit::typed`].
     /// Inputs to one agent are serialized. Starts the process of a stopped/restored agent
     /// first (lazy spawn, like Hydra). False when the agent is unknown or cannot start.
     pub fn send_input(&self, id: &str, input: &str) -> bool {
@@ -2166,6 +2173,29 @@ mod tests {
             claude_config_dir: None,
             rename_pending: false,
         }
+    }
+
+    #[tokio::test]
+    async fn codex_gets_a_message_as_one_paste_once_it_asked_for_pastes() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        let agent = manager
+            .create(CreateAgentPayload {
+                provider: ProviderId::Codex,
+                ..payload()
+            })
+            .await
+            .unwrap();
+        let pty = backend.ptys()[0].clone();
+        pty.emit_data(b"\x1b[?2004h\x1b]0;Ready\x07");
+        wait_for("ready", || manager.has_reported_status(&agent.id)).await;
+        assert!(manager.send_input(&agent.id, "one\ntwo"));
+        let expected = if cfg!(windows) {
+            "one\ntwo\r"
+        } else {
+            "\x1b[200~one\ntwo\x1b[201~\r"
+        };
+        wait_for("submitted", || pty.written() == expected).await;
     }
 
     #[tokio::test]

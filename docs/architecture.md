@@ -31,7 +31,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     (0 when unknown) and an error string; the connection stays open (an oversized/broken frame closes it). `code` is an optional machine-readable error
     code next to an `Err` (today only `max-agents`, a `CreateAgent` refused by `maxAgents`); older peers omit or ignore it.
   * `Request` (P2): `Hello`, `Ping`, `ListAgents`, `GetAgent`, `CreateAgent`, `KillAgent`, `RemoveAgent`,
-    `RestartAgent`, `SendInput` (submit queue), `SendRaw` (bytes), `Resize`, `Broadcast`, `RenameAgent`, `SetModel`,
+    `RestartAgent`, `SendInput` (submit queue; how text is typed per CLI: `agents::submit`), `SendRaw` (bytes), `Resize`, `Broadcast`, `RenameAgent`, `SetModel`,
     `ToggleYolo`, `SetGlobalYolo`, `Subscribe`, `Unsubscribe`, `GetConfig`, `UpdateConfig` (JSON patch), `Preflight`,
     `Status`, `Shutdown { stop_agents }`, `ClientFocus(bool)` (P3),
     `ListSessions(ListSessionsOptions)`, `HideSession { session_id, hidden }`, `ListClaudeProfiles`,
