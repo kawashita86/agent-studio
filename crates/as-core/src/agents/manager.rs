@@ -2343,6 +2343,7 @@ mod tests {
             title_settle: Duration::from_millis(50),
             title_timeout: Duration::from_millis(500),
             rename_gap: Duration::from_millis(200),
+            progress_check: Duration::from_millis(50),
             ..Default::default()
         }
     }
@@ -2870,6 +2871,10 @@ mod tests {
         manager.send_input(&agent.id, "one");
         manager.send_input(&agent.id, "two");
         let pty = backend.ptys()[0].clone();
+        // Codex loses what is typed before its composer is up (its title says so).
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(pty.written(), "");
+        pty.emit_data(b"\x1b]0;px1\x07");
         wait_for("both inputs", || pty.written() == "one\rtwo\r").await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(pty.written(), "one\rtwo\r");
@@ -4188,6 +4193,35 @@ mod tests {
         assert!(at("/rename EP") < at("do it") && at("do it") < at("chat"));
     }
 
+    /// Codex's clock keeps drawing during the setup and its title is set already: only the screen
+    /// tells when it is over.
+    #[tokio::test]
+    async fn the_first_prompt_waits_until_codexs_sandbox_is_set_up() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        let agent = manager
+            .create(CreateAgentPayload {
+                provider: ProviderId::Codex,
+                ..named_with_prompt()
+            })
+            .await
+            .unwrap();
+        let pty = backend.ptys()[0].clone();
+        pty.emit_data(b"\x1b]0;px1\x07\x1b[2J\x1b[1;1HSet up default sandbox (requires Administrator permissions)");
+        wait_for("dialog seen", || manager.has_reported_status(&agent.id)).await;
+        manager.send_raw_input(&agent.id, b"\r");
+        pty.emit_data(b"\x1b[2J\x1b[1;1HSetting up sandbox... (0s)\x1b[2;1HInput disabled until setup completes.");
+        for n in 0..60 {
+            pty.emit_data(format!("\x1b[1;24H{}s)\x1b]0;px{n}\x07", n + 10).as_bytes());
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert_eq!(pty.written(), "\r");
+        let report = manager.live_report(&agent.id).status.unwrap();
+        assert_eq!(report.status, OverviewStatus::Working);
+        pty.emit_data(b"\x1b[1;1H\x1b[2K\x1b[2;1H\x1b[2KAsk Codex");
+        wait_for("prompt", || pty.written().contains("do it")).await;
+    }
+
     #[tokio::test]
     async fn a_chat_message_is_dropped_when_the_dialog_is_never_answered() {
         let backend = FakePtyBackend::new();
@@ -4555,7 +4589,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn real_pty_accepts_input_resize_and_graceful_kill() {
         let manager = real_manager(
-            "stty -echo; while read line; do echo \"got:$line\"; done",
+            "stty -echo; printf '\\033]0;px1\\007'; while read line; do echo \"got:$line\"; done",
             "",
         );
         let a = manager

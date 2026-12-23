@@ -213,6 +213,17 @@ fn each_kind_of_dialog_needs_its_own_answer() {
 }
 
 #[test]
+fn terminal_replies_and_mouse_reports_are_no_answer() {
+    let mut g = TrustGate::new(0);
+    g.on_output(PROMPT.as_bytes(), 100);
+    for data in ["\x1b[12;34R", "\x1b[?62;4c", "\x1b[<0;12;34M"] {
+        g.on_user_input(data.as_bytes(), 200);
+    }
+    g.on_output(MAIN_UI.as_bytes(), 300);
+    assert!(g.holding());
+}
+
+#[test]
 fn a_redraw_of_the_answered_dialog_needs_no_second_answer() {
     let mut g = TrustGate::new(0);
     g.on_output(PROMPT.as_bytes(), 100);
@@ -233,9 +244,36 @@ fn a_progress_screen_holds_without_an_answer_and_longer() {
     g.on_output("\x1b[1;1H\u{2819}".as_bytes(), 3_000);
     assert_eq!(g.poll(600_000, &opts()), GateState::Wait);
     assert_eq!(g.poll(901_000, &opts()), GateState::Expired);
+    // Its clock and other output prove nothing; the screen does.
     g.on_output(MAIN_UI.as_bytes(), 400_000);
+    assert!(g.holding());
+    assert!(g.progress_check_due(400_000, &opts()));
+    assert!(!g.progress_check_due(400_500, &opts()));
+    g.on_progress_screen(SETTING_UP, 400_000);
+    assert!(g.holding());
+    assert_eq!(g.poll(1_299_999, &opts()), GateState::Wait);
+    g.on_progress_screen(CODEX_UI, 500_000);
     assert!(!g.holding());
-    assert_eq!(g.poll(401_500, &opts()), GateState::Proceed);
+    assert_eq!(g.poll(501_500, &opts()), GateState::Proceed);
+}
+
+#[test]
+fn a_failed_sandbox_setup_asks_again() {
+    const FAILED: &str = "Couldn't set up your sandbox with Administrator permissions\r\n> 1. Try setting up admin sandbox again\r\n  2. Use Codex with non-admin sandbox\r\n  3. Quit";
+    // The second question, and also the first one again.
+    for again in [FAILED, SANDBOX_PROMPT] {
+        let mut g = TrustGate::codex(0);
+        g.on_output(SANDBOX_PROMPT.as_bytes(), 100);
+        g.on_user_input(b"\r", 200);
+        g.on_output(SETTING_UP.as_bytes(), 300);
+        g.on_output(again.as_bytes(), 400);
+        assert!(matches!(g.waiting_on(), Some(Screen::Dialog(_))));
+        g.on_output(CODEX_UI.as_bytes(), 500);
+        assert!(g.holding(), "needs an answer of its own");
+        g.on_user_input(b"2", 600);
+        g.on_output(CODEX_UI.as_bytes(), 700);
+        assert!(!g.holding());
+    }
 }
 
 #[test]
@@ -259,11 +297,23 @@ fn codex_waits_for_its_title_and_never_past_a_dialog() {
     g.on_user_input(b"\r", 200_000);
     g.on_output(SETTING_UP.as_bytes(), 200_100);
     assert_eq!(g.poll(300_000, &opts()), GateState::Wait);
-    // The composer is up.
+    // Codex may set its title during the setup.
     g.on_output(&title("px1"), 310_000);
-    assert!(!g.holding());
-    assert_eq!(g.poll(310_499, &opts()), GateState::Wait);
-    assert_eq!(g.poll(310_500, &opts()), GateState::Proceed);
+    assert!(g.holding());
+    g.on_progress_screen(CODEX_UI, 320_000);
+    assert_eq!(g.poll(321_499, &opts()), GateState::Wait);
+    assert_eq!(g.poll(321_500, &opts()), GateState::Proceed);
+
+    // The folder question comes before the title.
+    let mut g = TrustGate::codex(0);
+    g.on_output(PROMPT.as_bytes(), 100);
+    g.on_user_input(b"\r", 200);
+    g.on_output(&title("px1"), 300);
+    assert_eq!(g.poll(1_799, &opts()), GateState::Wait);
+    assert_eq!(g.poll(1_800, &opts()), GateState::Proceed);
+    // Its sandbox question may follow at once.
+    g.on_output(SANDBOX_PROMPT.as_bytes(), 1_000);
+    assert!(g.holding());
 }
 
 #[test]
@@ -273,7 +323,9 @@ fn codex_is_ready_with_its_title_or_without_one_after_a_while() {
     g.on_output(&title("C:\\tools\\codex.exe"), 10);
     assert_eq!(g.poll(5_000, &opts()), GateState::Wait);
     g.on_output(&title("\u{280b} px1"), 6_000);
-    assert_eq!(g.poll(6_500, &opts()), GateState::Proceed);
+    // Its sandbox question may still be drawn after the title.
+    assert_eq!(g.poll(7_499, &opts()), GateState::Wait);
+    assert_eq!(g.poll(7_500, &opts()), GateState::Proceed);
 
     let mut g = TrustGate::codex(0);
     g.on_output(CODEX_UI.as_bytes(), 1_000);
@@ -285,12 +337,13 @@ fn codex_is_ready_with_its_title_or_without_one_after_a_while() {
 fn the_gate_closes_when_startup_is_over() {
     // Codex: a title; anyone: Enter after output, when nothing is asked.
     let mut codex = TrustGate::codex(0);
-    codex.on_output(&title("px1"), 100);
+    codex.on_output(&title("px1"), 0);
+    codex.on_output(b"x", 10_000);
     let mut claude = TrustGate::new(0);
     claude.on_output(MAIN_UI.as_bytes(), 100);
     claude.on_user_input(b"hi\r", 200);
     for g in [&mut codex, &mut claude] {
-        g.on_output(PROMPT.as_bytes(), 300);
+        g.on_output(PROMPT.as_bytes(), 10_300);
         assert!(!g.holding());
     }
     // With startup input to write, only the manager closes it.
@@ -318,6 +371,7 @@ fn program_paths_are_not_titles() {
     }
     for t in [
         "px1",
+        "example.com",
         "\u{280b} px1",
         "fix a/b | px1",
         "OpenCode",
@@ -334,8 +388,8 @@ fn opencode_waits_for_its_own_title() {
     assert_eq!(gate.poll(5_000, &opts()), GateState::Wait);
     gate.on_output(b"\x1b]0;Open", 5_300);
     assert!(gate.on_output(b"Code\x07", 5_300));
-    assert_eq!(gate.poll(5_700, &opts()), GateState::Wait);
-    assert_eq!(gate.poll(5_800, &opts()), GateState::Proceed);
+    assert_eq!(gate.poll(6_799, &opts()), GateState::Wait);
+    assert_eq!(gate.poll(6_800, &opts()), GateState::Proceed);
     assert!(TitleGate::opencode(0).on_output(&title("OC | fix it"), 1));
 }
 

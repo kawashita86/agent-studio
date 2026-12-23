@@ -107,6 +107,9 @@ const TAIL_BYTES: usize = 8192;
 /// Visible characters that count as something drawn (a dialog is gone, a window is coming up).
 const MIN_VISIBLE_AFTER_ANSWER: usize = 40;
 
+/// Codex's first-run questions come at most this long after its title.
+const DIALOGS_AFTER_TITLE: Duration = Duration::from_secs(10);
+
 static NON_ALNUM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}]+").expect("static regex"));
 /// Window titles and other OSC strings are not drawn; `strip_ansi` leaves their text.
@@ -129,7 +132,8 @@ pub struct StartupOptions {
     pub poll: Duration,
     /// Claude: without any output from the CLI, write anyway after this long.
     pub no_output_grace: Duration,
-    /// Codex and OpenCode: wait after their title before writing.
+    /// Codex and OpenCode: wait after their title before writing. Codex may still ask about its
+    /// sandbox then, and OpenCode ignores an Enter that comes 0.5 s after it (first run, 1.19.6).
     pub title_settle: Duration,
     /// Without a title, wait this long after something visible was drawn.
     pub title_timeout: Duration,
@@ -148,7 +152,7 @@ impl Default for StartupOptions {
             progress_check: Duration::from_secs(1),
             poll: Duration::from_millis(100),
             no_output_grace: Duration::from_secs(10),
-            title_settle: Duration::from_millis(500),
+            title_settle: Duration::from_millis(1500),
             title_timeout: Duration::from_secs(20),
             blank_timeout: Duration::from_secs(120),
             rename_gap: CLAUDE_RENAME_DELAY,
@@ -217,8 +221,6 @@ pub struct TrustGate {
     /// When the screen was last replayed for a progress screen.
     checked_ms: u64,
     cleared_at: Option<u64>,
-    /// Codex: a title that arrived after the screen (its composer is up).
-    titled_at: Option<u64>,
     /// Codex: its title tells that it is ready.
     titles: Option<TitleGate>,
     /// Startup input is still to be written; only then does the manager close the gate.
@@ -238,7 +240,6 @@ impl TrustGate {
             active_ms: now_ms,
             checked_ms: now_ms,
             cleared_at: None,
-            titled_at: None,
             titles: None,
             startup_pending: false,
             closed: false,
@@ -333,7 +334,6 @@ impl TrustGate {
             self.seen = Some(screen);
             self.active_ms = now_ms;
             self.cleared_at = None;
-            self.titled_at = None;
             self.tail.clear();
             return;
         }
@@ -342,16 +342,16 @@ impl TrustGate {
             // Its clock keeps drawing and Codex has its title by then: see `on_progress_screen`.
             Some(Screen::Progress) | None => false,
         };
-        if past {
-            if titled {
-                self.titled_at.get_or_insert(now_ms);
-                self.cleared_at.get_or_insert(now_ms);
-            } else if self.cleared_at.is_none() && visible_chars(&text) >= MIN_VISIBLE_AFTER_ANSWER
-            {
-                self.cleared_at = Some(now_ms);
-            }
+        if past && (titled || visible_chars(&text) >= MIN_VISIBLE_AFTER_ANSWER) {
+            self.cleared_at.get_or_insert(now_ms);
         }
-        if titled && !self.startup_pending && !self.holding() {
+        // Not at the title itself: Codex may still ask about its sandbox then.
+        let settled = self
+            .titles
+            .as_ref()
+            .and_then(|t| t.seen_at)
+            .is_some_and(|at| elapsed(now_ms, at) >= DIALOGS_AFTER_TITLE);
+        if settled && !self.startup_pending && !self.holding() {
             self.close();
         }
     }
@@ -363,9 +363,13 @@ impl TrustGate {
             return;
         }
         if self.holding() {
-            let answers = data
-                .iter()
-                .any(|b| matches!(b, b'\r' | b'\n' | b'1'..=b'9'));
+            // Mouse reports and the terminal's own replies are full of digits.
+            let typed = !data.contains(&0x1b);
+            let answers = data.iter().any(|b| match b {
+                b'\r' | b'\n' => true,
+                b'1'..=b'9' => typed,
+                _ => false,
+            });
             if answers && let Some(Screen::Dialog(kind)) = self.seen {
                 self.answered = Some(kind);
                 self.active_ms = now_ms;
@@ -393,10 +397,7 @@ impl TrustGate {
             };
         };
         if let Some(at) = self.cleared_at {
-            let titled = self
-                .titled_at
-                .is_some_and(|t| elapsed(now_ms, t) >= options.title_settle);
-            return if titled || elapsed(now_ms, at) >= options.trust_settle {
+            return if elapsed(now_ms, at) >= options.trust_settle {
                 GateState::Proceed
             } else {
                 GateState::Wait
@@ -442,8 +443,6 @@ pub struct TitleGate {
     started_ms: u64,
     parser: TitleParser,
     accepts: fn(&str) -> bool,
-    /// Codex asks about its sandbox right after it set its title: leave it time for that.
-    slow: bool,
     seen_at: Option<u64>,
     /// Output until something visible was drawn.
     drawn: Vec<u8>,
@@ -456,10 +455,7 @@ impl TitleGate {
     }
 
     fn codex(now_ms: u64) -> Self {
-        Self {
-            slow: true,
-            ..Self::new(now_ms, codex_title)
-        }
+        Self::new(now_ms, codex_title)
     }
 
     fn new(now_ms: u64, accepts: fn(&str) -> bool) -> Self {
@@ -467,7 +463,6 @@ impl TitleGate {
             started_ms: now_ms,
             parser: TitleParser::default(),
             accepts,
-            slow: false,
             seen_at: None,
             drawn: Vec::new(),
             visible_at: None,
@@ -493,13 +488,8 @@ impl TitleGate {
     }
 
     pub fn poll(&self, now_ms: u64, options: &StartupOptions) -> GateState {
-        let settle = if self.slow {
-            options.trust_settle
-        } else {
-            options.title_settle
-        };
         let ready = match (self.seen_at, self.visible_at) {
-            (Some(at), _) => elapsed(now_ms, at) >= settle,
+            (Some(at), _) => elapsed(now_ms, at) >= options.title_settle,
             // The user may have switched titles off.
             (None, Some(at)) => elapsed(now_ms, at) >= options.title_timeout,
             (None, None) => elapsed(now_ms, self.started_ms) >= options.blank_timeout,
