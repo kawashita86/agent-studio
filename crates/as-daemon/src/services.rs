@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use as_core::AgentStatus;
 use as_core::agents::env::{EnvOverrides, process_env};
+use as_core::agents::reported::opencode::OpencodeStatus;
 use as_core::agents::shell::{Os, ShellConfig, fixed_path};
 use as_core::agents::{ProviderModelCatalog, SessionLocator};
 use as_core::headless::{HeadlessEvent, HeadlessOrchestrator, HeadlessRunStatus};
@@ -209,6 +210,11 @@ impl Daemon {
         if options.claude_status_line {
             // Set before any agent can be spawned: clients connect only after `start`.
             manager.set_claude_status_line(claude_status.clone());
+        }
+        let opencode_status = OpencodeStatus::new(paths.opencode_status_dir());
+        match opencode_status.install() {
+            Ok(()) => manager.set_opencode_status(Arc::new(opencode_status)),
+            Err(err) => tracing::warn!(%err, "cannot write the OpenCode status plugin"),
         }
         let usage = Arc::new(build_usage_service(
             &paths,
@@ -626,7 +632,7 @@ impl Daemon {
     }
 
     /// Push the result of an Overview poll to the clients, and raise "needs you" notifications
-    /// for Claude agents that just started waiting.
+    /// for agents that just started waiting.
     fn publish_overview(&self, poll: PollResult) {
         if !poll.events.is_empty() {
             // A Claude agent that goes working -> idle has just written a transcript and moved the
@@ -796,17 +802,24 @@ impl Daemon {
             }
             AgentEvent::Waiting { agent_id } => {
                 let name = self.agent_name(&agent_id);
-                // The 5 s silence rule fires falsely for a busy-but-quiet Claude agent: when the
-                // tracker reads that agent's registry entry, its own `needs-you` notification
-                // (see `publish_overview`) replaces it.
-                let tracked = self.manager.get(&agent_id).is_some_and(|a| {
-                    a.provider == ProviderId::Claude
-                        && self.overview.lock().has_registry_match(&agent_id)
-                });
+                // The 5 s silence rule fires falsely for a busy-but-quiet agent: when the CLI
+                // tells its status, the `needs-you` notification (see `publish_overview`) and
+                // the end of a turn (`TurnFinished`) replace it.
+                let tracked = self.manager.has_reported_status(&agent_id)
+                    || self.manager.get(&agent_id).is_some_and(|a| {
+                        a.provider == ProviderId::Claude
+                            && self.overview.lock().has_registry_match(&agent_id)
+                    });
                 if !tracked {
                     self.notify(self.notifications.waiting(&agent_id, &name));
                 }
                 self.registry.broadcast(&Event::AgentWaiting { agent_id });
+            }
+            AgentEvent::Reported { .. } => self.overview_kick.notify_one(),
+            AgentEvent::TurnFinished { agent_id } => {
+                let name = self.agent_name(&agent_id);
+                self.notify(self.notifications.waiting(&agent_id, &name));
+                self.overview_kick.notify_one();
             }
             AgentEvent::Restarted { agent_id } => {
                 self.registry.broadcast(&Event::AgentRestarted { agent_id });

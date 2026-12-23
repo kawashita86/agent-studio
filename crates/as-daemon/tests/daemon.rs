@@ -925,6 +925,94 @@ async fn the_silence_rule_is_kept_for_unmatched_agents_and_skipped_for_matched_c
     daemon.shutdown_services(true).await;
 }
 
+/// Waits until the tracker has seen `agent_id` in `status`.
+async fn overview_status(
+    client: &DaemonClient,
+    agent_id: &str,
+    status: as_core::overview::OverviewStatus,
+) -> as_core::overview::OverviewSession {
+    for _ in 0..100 {
+        let snapshot = client.get_overview().await.unwrap();
+        if let Some(s) = snapshot
+            .sessions
+            .into_iter()
+            .find(|s| s.agent_id == agent_id && s.status == status)
+        {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{agent_id} never became {status:?}");
+}
+
+#[tokio::test]
+async fn codex_and_opencode_say_needs_you_and_finished_like_claude() {
+    use as_core::overview::OverviewStatus::{Idle, NeedsYou, Working};
+    let h = start().await;
+    let client = DaemonClient::connect(&h.paths).await.unwrap();
+    let mut events = client.take_events().unwrap();
+    client.hello().await.unwrap();
+    let note = |title: &'static str| move |e: &Event| matches!(e, Event::Notification(n) if n.title == title);
+    let body = |e: Event| match e {
+        Event::Notification(n) => n.body,
+        other => panic!("{other:?}"),
+    };
+
+    for provider in [ProviderId::Codex, ProviderId::Opencode] {
+        let agent = client
+            .create_agent(CreateAgentPayload {
+                name: provider.to_string(),
+                provider,
+                model: "m".into(),
+                ..payload()
+            })
+            .await
+            .unwrap();
+        let spawned = h.backend.spawn_count() - 1;
+        let pty = h.backend.ptys()[spawned].clone();
+        let env = h.backend.env_of(spawned);
+        let report = |state: &str, turns: u32| {
+            if provider == ProviderId::Codex {
+                let bytes = match state {
+                    "working" => "\x1b]0;\u{280b} Working\x07",
+                    "needs-you" => {
+                        "\x1b]9;Approval requested: ls\x07\x1b]0;[ . ] Action Required\x07"
+                    }
+                    _ => "\x1b]0;Ready\x07",
+                };
+                pty.emit_data(bytes.as_bytes());
+            } else {
+                let token = &env["AGENT_STUDIO_OPENCODE_STATUS_TOKEN"];
+                std::fs::write(
+                    &env["AGENT_STUDIO_OPENCODE_STATUS_FILE"],
+                    format!(
+                        r#"{{"state":"{state}","reason":"permission","text":"Run: ls","turns":{turns},"token":"{token}"}}"#
+                    ),
+                )
+                .unwrap();
+            }
+        };
+
+        report("working", 0);
+        let session = overview_status(&client, &agent.id, Working).await;
+        assert_eq!(session.status_reported, Some(true));
+        report("needs-you", 0);
+        let n = next_event(&mut events, "needs you", note("Needs you")).await;
+        assert_eq!(body(n), format!("{provider} needs permission: Run: ls"));
+        let session = overview_status(&client, &agent.id, NeedsYou).await;
+        assert_eq!(session.waiting_text.as_deref(), Some("Run: ls"));
+        report("working", 0);
+        overview_status(&client, &agent.id, Working).await;
+        report("idle", 1);
+        let n = next_event(&mut events, "finished", note("Agent Finished")).await;
+        assert_eq!(body(n), format!("{provider} is waiting for input"));
+        overview_status(&client, &agent.id, Idle).await;
+    }
+    exit_on_terminate(&h.backend);
+    h.stop.cancel();
+    h.task.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn mcp_status_manager_agent_and_headless_runs() {
     let h = start().await;

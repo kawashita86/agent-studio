@@ -79,6 +79,11 @@ impl Paths {
     pub fn claude_status_dir(&self) -> PathBuf {
         self.root.join("claude-status")
     }
+
+    /// The OpenCode status plugin and the files it writes.
+    pub fn opencode_status_dir(&self) -> PathBuf {
+        self.root.join("opencode-status")
+    }
     /// Usage alerts already sent (so a restart does not repeat them).
     pub fn usage_alerts_file(&self) -> PathBuf {
         self.root.join("usage-alerts.json")

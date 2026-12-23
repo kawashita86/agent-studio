@@ -7,7 +7,7 @@ export interface IdleCandidate {
   id: string
   name: string
   project: string
-  /** Claude reports its own status; other providers are only known to be silent. */
+  /** The CLI did not report its status: it is only known to be silent. */
   silenceOnly: boolean
   /** Epoch ms since when it is idle (or silent); `0` when it never wrote anything. */
   since: number
@@ -29,7 +29,8 @@ export function idleCandidates(snapshot: OverviewSnapshot | null, agents: AgentS
   for (const session of snapshot?.sessions ?? []) {
     const agent = byId.get(session.agentId)
     if (!agent || session.status !== 'idle') continue
-    const silenceOnly = session.provider !== 'claude'
+    // Older daemons do not say: then only Claude reports.
+    const silenceOnly = !(session.statusReported ?? session.provider === 'claude')
     out.push({
       id: agent.id,
       name: session.name,

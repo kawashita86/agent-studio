@@ -38,9 +38,16 @@ use super::model_detect::{detect_latest_model_from_terminal_output, strip_ansi};
 use super::output::{AltScreenFilter, OutputBuffer};
 use super::providers::{PreflightResult, get_provider};
 use super::pty::{NativePtyBackend, PtyBackend, PtyControl, PtySpawnRequest};
+use super::reported::LiveReport;
+use super::reported::codex::CodexTitle;
+use super::reported::opencode::{OpencodeStatus, Report, StatusFile};
 use super::shell::{ShellConfig, SpawnSpec, wrap_with_shell_current};
 use super::startup::{GateState, StartupOptions, TrustGate};
-use crate::overview::permission_prompt::{PermissionPrompt, RENDER_TAIL_BYTES, detect_in_output};
+use super::usage_limit::{self, ScreenLimit};
+use crate::overview::permission_prompt::{
+    PermissionPrompt, RENDER_TAIL_BYTES, detect_in_output, render_rows,
+};
+use crate::overview::{OverviewStatus, UsageLimit};
 use crate::sessions::SessionSummary;
 use crate::types::{
     AgentConfig, AgentState, AgentStatus, CreateAgentPayload, MAX_CONCURRENT_AGENTS_HARD_LIMIT,
@@ -97,6 +104,14 @@ pub enum AgentEvent {
     },
     /// Running agent produced no output for 5 s (once, until the next input).
     Waiting {
+        agent_id: String,
+    },
+    /// What a Codex agent says about itself changed (title or notification).
+    Reported {
+        agent_id: String,
+    },
+    /// A Codex or OpenCode agent that reports its status finished a turn.
+    TurnFinished {
         agent_id: String,
     },
     /// The agent list changed: created, removed, renamed or hydrated.
@@ -312,6 +327,23 @@ struct Run {
     alt_filter: AltScreenFilter,
     /// Claude only: holds the startup input while the trust dialog is up.
     gate: Option<TrustGate>,
+    reporter: Reporter,
+    limit: LimitCache,
+}
+
+/// How this process tells its status itself (Claude's session registry is read by the tracker).
+enum Reporter {
+    None,
+    Codex(CodexTitle),
+    /// The status file of the plugin and the last report read from it.
+    Opencode(StatusFile, Option<Report>),
+}
+
+/// The usage-limit notice of the screen, keyed like the permission prompt cache.
+#[derive(Default)]
+struct LimitCache {
+    key: Option<(u64, u16, u16)>,
+    found: Option<(ScreenLimit, UsageLimit)>,
 }
 
 struct Managed {
@@ -374,6 +406,8 @@ struct Inner {
     status_line: Option<Arc<ClaudeStatusLine>>,
     /// Extra env for every spawned agent (e.g. the daemon's fixed PATH).
     env_overrides: EnvOverrides,
+    /// Adds the status plugin to OpenCode agents.
+    opencode_status: Option<Arc<OpencodeStatus>>,
 }
 
 impl Inner {
@@ -553,6 +587,19 @@ impl Shared {
                 tracing::info!(agent = %id, holding = gate.holding(), "Claude trust prompt state changed");
             }
         }
+        if let Reporter::Codex(title) = &mut run.reporter {
+            let change = title.feed(data);
+            if change.status {
+                self.emit(AgentEvent::Reported {
+                    agent_id: id.to_string(),
+                });
+            }
+            if change.turn_finished {
+                self.emit(AgentEvent::TurnFinished {
+                    agent_id: id.to_string(),
+                });
+            }
+        }
         // Hydra scans the raw chunk (before filtering) for the session id.
         self.capture_session_id(m, data);
         self.push_output(m, filtered);
@@ -635,6 +682,7 @@ impl Shared {
         let claude_profile = inner.claude_profile.clone();
         let base_overrides = inner.env_overrides.clone();
         let status_line = inner.status_line.clone();
+        let opencode_status = inner.opencode_status.clone();
         let m = &mut inner.agents[idx];
 
         m.last_exit_code = None;
@@ -651,7 +699,14 @@ impl Shared {
         }
         overrides.insert("TERM".into(), Some("xterm-256color".into()));
         overrides.insert("FORCE_COLOR".into(), Some("1".into()));
-        let env = build_agent_env_from_process(&overrides);
+        let mut env = build_agent_env_from_process(&overrides);
+        let reporter = match m.state.provider {
+            ProviderId::Codex => Reporter::Codex(CodexTitle::default()),
+            ProviderId::Opencode => opencode_status
+                .and_then(|o| o.prepare(&id, &mut env))
+                .map_or(Reporter::None, |file| Reporter::Opencode(file, None)),
+            ProviderId::Claude => Reporter::None,
+        };
 
         let overridden = self.command_override.as_ref().and_then(|f| f(&m.state));
         let (cmd, args) = match overridden {
@@ -723,6 +778,8 @@ impl Shared {
             control: process.control,
             alt_filter: AltScreenFilter::default(),
             gate: (m.state.provider == ProviderId::Claude).then(|| TrustGate::new(now_ms())),
+            reporter,
+            limit: LimitCache::default(),
         });
         m.stop_requested = false;
         m.state.pid = process.pid;
@@ -1105,6 +1162,7 @@ impl AgentManager {
                 claude_profile: Arc::new(|_, _, _| None),
                 status_line: None,
                 env_overrides: EnvOverrides::new(),
+                opencode_status: None,
             }),
             events,
             handle: Handle::current(),
@@ -1158,6 +1216,11 @@ impl AgentManager {
     /// Give Claude agents the status line that reports the plan limits (off by default).
     pub fn set_claude_status_line(&self, status_line: Arc<ClaudeStatusLine>) {
         self.shared.inner.lock().status_line = Some(status_line);
+    }
+
+    /// Give OpenCode agents the plugin that reports their status (off by default).
+    pub fn set_opencode_status(&self, status: Arc<OpencodeStatus>) {
+        self.shared.inner.lock().opencode_status = Some(status);
     }
 
     /// Claude profile (`CLAUDE_CONFIG_DIR`) resolver; defaults to "keep the daemon's env".
@@ -1522,6 +1585,108 @@ impl AgentManager {
             inner.agents[i].prompt_cache = Some((key, prompt.clone()));
         }
         prompt
+    }
+
+    /// What a running agent's CLI says about itself, and whether a usage limit stops it.
+    /// Reads OpenCode's status file and, when the output changed, replays the screen of a Claude
+    /// or Codex agent: blocking.
+    pub fn live_report(&self, id: &str) -> LiveReport {
+        enum Source {
+            Screen(ProviderId, (u64, u16, u16), Vec<u8>),
+            File(u64, StatusFile),
+            Done,
+        }
+        let mut report = LiveReport::default();
+        let source = {
+            let mut inner = self.shared.inner.lock();
+            let Some(idx) = inner.idx(id) else {
+                return report;
+            };
+            let m = &mut inner.agents[idx];
+            let provider = m.state.provider;
+            let key = (m.output.total_pushed(), m.cols, m.rows);
+            let Some(run) = m.run.as_mut() else {
+                return report;
+            };
+            if let Reporter::Codex(title) = &run.reporter {
+                report.status = title.status().cloned();
+            }
+            let working = report
+                .status
+                .as_ref()
+                .is_some_and(|s| s.status == OverviewStatus::Working);
+            match &run.reporter {
+                Reporter::Opencode(file, _) => Source::File(run.run_id, file.clone()),
+                // A new turn is running: an older notice on the screen is over.
+                _ if working && provider == ProviderId::Codex => {
+                    run.limit = LimitCache::default();
+                    Source::Done
+                }
+                _ if provider == ProviderId::Opencode => Source::Done,
+                _ if run.limit.key == Some(key) => {
+                    report.usage_limit = run.limit.found.as_ref().map(|(_, l)| *l);
+                    Source::Done
+                }
+                _ => Source::Screen(provider, key, m.output.tail_vec(RENDER_TAIL_BYTES)),
+            }
+        };
+        match source {
+            Source::Done => {}
+            Source::Screen(provider, key, tail) => {
+                // The replay runs without the lock.
+                let found = usage_limit::detect(provider, &render_rows(&tail, key.1, key.2));
+                let mut inner = self.shared.inner.lock();
+                if let Some(idx) = inner.idx(id)
+                    && let Some(run) = inner.agents[idx].run.as_mut()
+                {
+                    let previous = run.limit.found.as_ref().map(|(s, l)| (s, l));
+                    let found = found.map(|f| {
+                        let limit =
+                            usage_limit::to_usage_limit(&f, previous, &chrono::Local::now());
+                        (f, limit)
+                    });
+                    report.usage_limit = found.as_ref().map(|(_, l)| *l);
+                    run.limit = LimitCache {
+                        key: Some(key),
+                        found,
+                    };
+                }
+            }
+            Source::File(run_id, file) => {
+                let read = file.read();
+                let mut inner = self.shared.inner.lock();
+                if let Some(idx) = inner.idx(id)
+                    && let Some(run) = inner.agents[idx].run.as_mut()
+                    && run.run_id == run_id
+                    && let Reporter::Opencode(_, last) = &mut run.reporter
+                {
+                    // An unreadable file keeps the last report.
+                    if let Some(new) = read {
+                        if new.turns > last.as_ref().map_or(0, |l| l.turns) {
+                            self.shared.emit(AgentEvent::TurnFinished {
+                                agent_id: id.to_string(),
+                            });
+                        }
+                        *last = Some(new);
+                    }
+                    if let Some(last) = last {
+                        report = last.live.clone();
+                    }
+                }
+            }
+        }
+        report
+    }
+
+    /// Whether the agent's CLI currently tells its status (Codex, OpenCode).
+    pub fn has_reported_status(&self, id: &str) -> bool {
+        let inner = self.shared.inner.lock();
+        let run = inner.idx(id).and_then(|i| inner.agents[i].run.as_ref());
+        match run.map(|r| &r.reporter) {
+            Some(Reporter::Codex(title)) => title.status().is_some(),
+            Some(Reporter::Opencode(_, last)) => last.is_some(),
+            _ => false,
+        }
     }
 
     /// Answer the permission dialog `prompt_id` of a Claude agent: its "Yes" key when `allow`,
@@ -2004,6 +2169,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn codex_reports_its_status_and_a_restart_forgets_it() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        let mut events = manager.subscribe();
+        let agent = manager
+            .create(CreateAgentPayload {
+                provider: ProviderId::Codex,
+                ..payload()
+            })
+            .await
+            .unwrap();
+        assert!(!manager.has_reported_status(&agent.id));
+        let pty = backend.ptys()[0].clone();
+        pty.emit_data(b"\x1b]0;Ready\x07");
+        wait_for("ready", || manager.has_reported_status(&agent.id)).await;
+        pty.emit_data("\x1b]0;\u{280b} Working\x07".as_bytes());
+        pty.emit_data(b"\x1b]9;Approval requested: ls\x07\x1b]0;[ ! ] Action Required\x07");
+        let status = || manager.live_report(&agent.id).status;
+        wait_for("needs you", || {
+            status().is_some_and(|s| s.status == OverviewStatus::NeedsYou)
+        })
+        .await;
+        assert_eq!(status().unwrap().waiting_text.as_deref(), Some("Run: ls"));
+        pty.emit_data(b"\x1b]0;Ready\x07");
+        wait_for("idle", || {
+            status().is_some_and(|s| s.status == OverviewStatus::Idle)
+        })
+        .await;
+        let finished = drain(&mut events)
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .count();
+        assert_eq!(finished, 1);
+        manager.restart(&agent.id);
+        assert!(!manager.has_reported_status(&agent.id));
+    }
+
+    #[tokio::test]
+    async fn a_usage_limit_on_the_screen_lasts_until_the_next_codex_turn() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        let agent = manager
+            .create(CreateAgentPayload {
+                provider: ProviderId::Codex,
+                ..payload()
+            })
+            .await
+            .unwrap();
+        let pty = backend.ptys()[0].clone();
+        let limit = || manager.live_report(&agent.id).usage_limit;
+        assert_eq!(limit(), None);
+        pty.emit_data(
+            "\x1b]0;Ready\x07\u{25a0} You\u{2019}ve hit your usage limit. Or try again at 3:15\r\nAM.\r\n\r\n"
+                .as_bytes(),
+        );
+        wait_for("limit", || limit().is_some()).await;
+        let first = limit().unwrap();
+        assert!(first.resets_at.is_some() && !first.continues_by_itself);
+        assert_eq!(limit(), Some(first));
+        pty.emit_data("\x1b]0;\u{280b} Working\x07".as_bytes());
+        wait_for("cleared", || limit().is_none()).await;
+    }
+
+    #[tokio::test]
+    async fn opencode_reports_through_the_file_named_in_its_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = OpencodeStatus::new(dir.path().join("opencode-status"));
+        status.install().unwrap();
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        manager.set_opencode_status(Arc::new(status));
+        let mut events = manager.subscribe();
+        let agent = manager
+            .create(CreateAgentPayload {
+                provider: ProviderId::Opencode,
+                ..payload()
+            })
+            .await
+            .unwrap();
+        let env = backend.env_of(0);
+        assert!(env["OPENCODE_CONFIG_CONTENT"].contains("agent-studio.js"));
+        assert_eq!(manager.live_report(&agent.id), LiveReport::default());
+        let token = &env["AGENT_STUDIO_OPENCODE_STATUS_TOKEN"];
+        let write = |body: String| {
+            std::fs::write(&env["AGENT_STUDIO_OPENCODE_STATUS_FILE"], body).unwrap();
+        };
+        // A turn that started and ended between two reads still counts.
+        write(format!(r#"{{"state":"idle","turns":1,"token":"{token}"}}"#));
+        let report = manager.live_report(&agent.id);
+        assert_eq!(report.status.unwrap().status, OverviewStatus::Idle);
+        // Half written: the last report stays.
+        write("{".into());
+        assert!(manager.live_report(&agent.id).status.is_some());
+        assert!(manager.has_reported_status(&agent.id));
+        let finished = drain(&mut events)
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .count();
+        assert_eq!(finished, 1);
+    }
+
+    #[tokio::test]
     async fn create_spawns_with_env_cwd_size_and_status_running() {
         let backend = FakePtyBackend::new();
         let manager = manager_with(&backend);
@@ -2415,7 +2682,7 @@ mod tests {
         manager.restart(&created.id).unwrap();
         assert_eq!(backend.spawn_count(), 2);
         assert_eq!(
-            backend.request(1).unwrap().args,
+            backend.request(1).unwrap().args[..4],
             ["resume", "codex-session-01", "--model", "gpt-5.3-codex"]
         );
     }

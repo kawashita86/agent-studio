@@ -6,7 +6,7 @@ import type { AgentDetails, OverviewSession } from '@shared/overview/types'
 import { formatAgo, formatClock, formatCount, formatDuration } from './format'
 import { reasonLabel } from './NeedsYouPanel'
 import { DiffStat, PrPill } from './SessionRow'
-import { agentLabel, branchOf, dotKey, hasChanges, quietText, repoOf, statusLabel } from './sessionFacts'
+import { agentLabel, branchOf, dotKey, hasChanges, limitText, quietText, repoOf, statusLabel } from './sessionFacts'
 import styles from './SessionDetails.module.css'
 import rowStyles from './Sessions.module.css'
 
@@ -183,6 +183,8 @@ export function SessionDetails({
               )}
             </span>
           </Fact>
+
+          {shown.usageLimit && <Fact label="Usage limit">{limitText(shown, now)}</Fact>}
 
           {shown.exitCode !== undefined && (shown.status === 'failed' || shown.status === 'finished') && (
             <Fact label="Exit code">{shown.exitCode}</Fact>

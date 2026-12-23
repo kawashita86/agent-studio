@@ -74,7 +74,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   descendants** (`sysinfo` process table, at most every 10 s, only when tiers 1 and the agent pid did not match: the
   PTY child may be the login shell wrapping `claude`), (3) same cwd and start time within 10 s, when unambiguous.
   Status = registry (`busy|shell` working, `waiting` needs-you with reason `permission prompt|input needed|other`, `idle`)
-  or, without an entry and for Codex/OpenCode, output within 5 s = working else idle; process states give
+  or what Codex / OpenCode report (below); without either, output within 5 s = working else idle; process states give
   starting/finished (exit seen in this run)/failed/not-running (restored or imported, never ran). `quietFor` (working,
   silent >= 5 min) and stale (idle >= 24 h) are flags. A needs-you Claude session also gets `waitingText` from the last
   256 KB of its transcript ("Run: npm test"; cached per agent on file size/mtime/inode). `OverviewSnapshot` is pushed
@@ -98,10 +98,24 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   `send_raw_input`, the path user keystrokes take, and logs agent id, allow/deny and prompt id at info (never the command).
   Not exposed through MCP. Limits: heuristic on an undocumented UI; Codex/OpenCode are not detected; a PTY resized
   mid-dialog can render differently from the user's terminal.
-  **Notifications**: a Claude agent entering needs-you raises "Needs you" / `<name> needs permission: Run: ls`; the 5 s
-  silence notification (`AgentWaiting`) is suppressed for a Claude agent the tracker matched to a registry entry and kept
-  for Codex, OpenCode and unmatched Claude agents (the `AgentWaiting` event itself still goes to the clients for the
-  sidebar flag).
+  **Reported status (`agents::reported`)**: Codex and OpenCode tell their status themselves; the session carries
+  `statusReported` (also true for a Claude registry match; absent without a running process or from an older daemon).
+  * *Codex* is started with `-c` overrides (terminal title = spinner + status, OSC 9 notifications for approval, plan
+    prompt and question; nothing is written to the user's files). The manager reads OSC 0/2/9 from the PTY output:
+    `Ready` idle, `Starting`/`Working`/`Thinking`/spinner working, `[ ! ] Action Required` needs-you with reason and text
+    of the last OSC 9. A changed status kicks a poll; the blinking title does not. Unknown or no title: silence rule.
+  * *OpenCode* gets the plugin `opencode-status/agent-studio.js` through `OPENCODE_CONFIG_CONTENT` (appended to the
+    user's own value when that is a JSON object, else left alone). The plugin writes
+    `opencode-status/<agentId>.json` (state, text, finished turns, a per-spawn token), read at every poll. A CLI with
+    another plugin API never writes and the silence rule applies.
+  **Usage limit (`agents::usage_limit`, display only)**: `usageLimit { resetsAt, continuesByItself }`. Claude and
+  Codex: read from the replayed visible screen (only when the output changed; Claude: the bottom rows, Codex: the last
+  `■` notice until something follows it or a turn runs). OpenCode: a `retry` status about a usage or rate limit.
+  Nothing is ever typed into the agent.
+  **Notifications**: an agent entering needs-you raises "Needs you" / `<name> needs permission: Run: ls`; the 5 s
+  silence notification (`AgentWaiting`) is suppressed for agents that report (Claude matched in the registry, Codex,
+  OpenCode), and a Codex or OpenCode turn that ends raises "Agent Finished" once (`AgentEvent::TurnFinished`). Other
+  agents keep the silence rule (the `AgentWaiting` event itself still goes to the clients for the sidebar flag).
 * **Usage (P7, `as_core::usage` + `as-daemon::services`)**: one `UsageService` in the daemon, all of it synchronous and run from
   `spawn_blocking` (`usage_loop` calls `tick()` every 5 s: the plan limits are read each time, the logs when due).
   * *Tokens*: `UsageStore` scans `~/.claude*/projects/**/*.jsonl` (also `subagents/`) and `$CODEX_HOME|~/.codex/{sessions,archived_sessions}`
@@ -335,6 +349,7 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 | `usage-cache.json` | usage store: file offsets, hourly buckets, dedupe keys, newest Codex limits (mode 600) |
 | `usage-alerts.json` | usage alerts already sent (key + when it stops mattering) |
 | `claude-status/` | the status line scripts, one `--settings` file per Claude agent, and what Claude Code reported per account (`<key>/<agentId>.json`; user-only, deleted after 8 days) |
+| `opencode-status/` | the OpenCode status plugin and one status file per OpenCode agent |
 | `manager-workspace/` | cwd of the MCP manager agent (`.mcp.json` with the bearer token, `CLAUDE.md`, `.claude/settings.local.json`); rewritten at every daemon start |
 
 ## External files read (never written, except skill toggles and the MCP manager)

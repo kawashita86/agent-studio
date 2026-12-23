@@ -45,6 +45,14 @@ pub struct Provider {
     missing_error: &'static str,
 }
 
+/// What `--full-auto` meant; current Codex rejects that flag.
+const CODEX_YOLO_ARGS: [&str; 4] = [
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
+];
+
 static CLAUDE: Provider = Provider {
     id: ProviderId::Claude,
     command: "claude",
@@ -56,7 +64,7 @@ static CODEX: Provider = Provider {
     id: ProviderId::Codex,
     command: "codex",
     supports_resume: true,
-    yolo_flag: Some("--full-auto"),
+    yolo_flag: Some("--sandbox workspace-write --ask-for-approval on-request"),
     missing_error: "Codex CLI not found. Install it with: npm install -g @openai/codex or bun add -g @openai/codex",
 };
 static OPENCODE: Provider = Provider {
@@ -94,12 +102,14 @@ impl Provider {
                     args.extend(["resume".into(), sid.clone()]);
                 }
                 if state.yolo {
-                    args.push("--full-auto".into());
+                    args.extend(CODEX_YOLO_ARGS.map(String::from));
                 }
                 args.extend(["--model".into(), state.model.clone()]);
                 if let Some(effort) = state.reasoning_effort.as_ref().filter(|e| !e.is_empty()) {
                     args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
                 }
+                // Makes Codex tell its status (`reported::codex`).
+                args.extend(super::reported::codex::config_args());
             }
             ProviderId::Opencode => {
                 args.extend(["--model".into(), state.model.clone()]);
@@ -138,10 +148,18 @@ impl Provider {
                 args
             }
             ProviderId::Codex => {
-                let mut args = vec![s("--model"), model.clone(), s("-q"), s(prompt)];
+                // `codex exec`; like the other CLIs' print mode it runs in any folder the user picked.
+                let mut args = vec![
+                    s("exec"),
+                    s("--skip-git-repo-check"),
+                    s("--model"),
+                    model.clone(),
+                ];
                 if let Some(effort) = reasoning_effort.filter(|e| !e.is_empty()) {
                     args.extend([s("-c"), format!("model_reasoning_effort=\"{effort}\"")]);
                 }
+                // `--`: a prompt may start with a dash.
+                args.extend([s("--"), s(prompt)]);
                 args
             }
             ProviderId::Opencode => {
@@ -266,22 +284,32 @@ mod tests {
         let p = get_provider(ProviderId::Codex);
         let mut s = state(ProviderId::Codex, "gpt-5.3-codex");
         s.session_id = Some("codex-session-01".into());
+        let report: Vec<String> = crate::agents::reported::codex::config_args().collect();
+        assert!(report.contains(&"tui.terminal_title=['spinner','status']".to_string()));
+        let args = |mine: &[&str]| {
+            let mut out: Vec<String> = mine.iter().map(ToString::to_string).collect();
+            out.extend(report.clone());
+            out
+        };
         assert_eq!(
             p.build_args(&s),
-            ["resume", "codex-session-01", "--model", "gpt-5.3-codex"]
+            args(&["resume", "codex-session-01", "--model", "gpt-5.3-codex"])
         );
         s.session_id = None;
         s.yolo = true;
         s.reasoning_effort = Some("high".into());
         assert_eq!(
             p.build_args(&s),
-            [
-                "--full-auto",
+            args(&[
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request",
                 "--model",
                 "gpt-5.3-codex",
                 "-c",
                 "model_reasoning_effort=\"high\""
-            ]
+            ])
         );
     }
 
@@ -333,12 +361,14 @@ mod tests {
                 Some("low")
             ),
             [
+                "exec",
+                "--skip-git-repo-check",
                 "--model",
                 "m",
-                "-q",
-                "do it",
                 "-c",
-                "model_reasoning_effort=\"low\""
+                "model_reasoning_effort=\"low\"",
+                "--",
+                "do it"
             ]
         );
         assert_eq!(

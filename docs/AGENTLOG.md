@@ -651,3 +651,16 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - An `exec` with a here-document (not a pipe) keeps the user's command in the process that a cancel kills.
 - `ts-rs` warns about `#[serde(other)]` / `#[serde(from)]`: implement `Deserialize` by hand for tolerant enums. A new enum value
   breaks older clients' decoding, so add an optional field instead.
+
+## Status of Codex and OpenCode (2026-12-23)
+
+- Codex: `-c tui.terminal_title=['spinner','status']` and `tui.notifications=[...]` (TOML single quotes) give the status;
+  `thread-id` as a title item warns on 0.130. The OSC 9 arrives **before** the `Action Required` title.
+- Codex 0.179 takes an Enter sent 100 ms after typed text as part of a paste, so `SendInput` (submit queue) leaves the
+  prompt in the composer; 300 ms works, 0.130 is fine with 100 ms. Not fixed yet.
+- Codex rejects `--full-auto` and `-q`: YOLO is `--sandbox workspace-write --ask-for-approval on-request`, headless is
+  `codex exec`. OpenCode 1.19.6 has no `-p <prompt> --output-format` either (headless OpenCode still uses it: broken).
+- OpenCode plugin: Esc on a prompt does send `permission.replied` (reject) / `question.rejected`. Drop pending requests
+  on an idle session, never on a new `busy`. Remove our env variables in the plugin, or a nested `opencode run` writes
+  into the parent's status file.
+- Old Codex can run `npm install -g` from its update prompt: run test CLIs only with a fake HOME and npm prefix.

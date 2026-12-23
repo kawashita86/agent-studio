@@ -9,6 +9,7 @@ import {
   dotKey,
   folderOf,
   isWebUrl,
+  limitText,
   prLabel,
   quietText,
   statusLabel
@@ -108,7 +109,9 @@ export function StatusDot({ session }: { session: OverviewSession }) {
  * `withWord` keeps the status word (`Idle 4m`) for places where the group heading does not say it.
  */
 export function StatusPill({ session, now, withWord }: { session: OverviewSession; now: number; withWord?: boolean }) {
-  const quiet = quietText(session, now)
+  const limit = limitText(session, now)
+  // Silence at a limit is expected: the limit says it better.
+  const quiet = limit ? null : quietText(session, now)
   const ended = isEnded(session.status)
   const endedAt = session.endedAt ?? session.statusSince
   const word = withWord ? statusLabel(session) : null
@@ -132,6 +135,11 @@ export function StatusPill({ session, now, withWord }: { session: OverviewSessio
       {ago && (
         <span className={`${styles.duration} ${styles.endedAgo}`} title={formatClock(endedAt, now)}>
           {ago}
+        </span>
+      )}
+      {limit && (
+        <span className={styles.limit} title={limit}>
+          {limit}
         </span>
       )}
       {quiet && (

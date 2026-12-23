@@ -89,6 +89,23 @@ pub struct OverviewSession {
     /// agents that need the user for a permission). Absent otherwise: use Jump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_prompt: Option<PermissionPromptInfo>,
+    /// The status came from the CLI itself, not from output silence. Absent from older daemons
+    /// and for agents without a running process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_reported: Option<bool>,
+    /// Set while the agent is stopped by a usage limit (display only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_limit: Option<UsageLimit>,
+}
+
+/// A usage limit an agent ran into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLimit {
+    /// Epoch ms when the limit resets, when known.
+    pub resets_at: Option<i64>,
+    /// The CLI waits and goes on without the user.
+    pub continues_by_itself: bool,
 }
 
 /// A permission dialog the Overview can answer (Allow / Deny).
@@ -168,6 +185,8 @@ impl OverviewSession {
             last_output_at: 0,
             changes: None,
             permission_prompt: None,
+            status_reported: None,
+            usage_limit: None,
         }
     }
 }

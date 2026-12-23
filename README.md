@@ -37,7 +37,9 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
   you are back. With nothing running the daemon stops with the app.
 - **Resume sessions** of Claude and Codex, import existing sessions as idle agents, several **Claude profiles**
   (`CLAUDE_CONFIG_DIR`) mapped per project, optional **git worktree per agent**.
-- **Notifications** when an agent needs you, finishes or fails (in-app and OS notifications).
+- **Notifications** when an agent needs you, finishes or fails (in-app and OS notifications). "Needs you" works for Claude Code,
+  Codex and OpenCode (Allow / Deny from the Overview: Claude only).
+- **At usage limit**: the Overview says when an agent is stopped by a usage limit, when it resets and whether the CLI goes on by itself.
 - **Usage and plan limits**: tokens and API-equivalent cost per day/week/month from the local logs, Claude plan windows (5 h / weekly)
   as Claude Code reports them, optional alerts (details below).
 - **MCP servers in one place**: the MCP view lists the servers of Claude Code, Codex and OpenCode (user, project, plugins, claude.ai

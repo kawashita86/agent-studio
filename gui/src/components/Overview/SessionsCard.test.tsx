@@ -201,3 +201,22 @@ describe('SessionsCard', () => {
     expect(onOpen).toHaveBeenCalledWith('a', expect.any(HTMLElement))
   })
 })
+
+describe('a usage limit in the rows', () => {
+  beforeEach(() => window.localStorage.clear())
+  afterEach(cleanup)
+
+  it('says whether the CLI goes on by itself and when', () => {
+    const at = (resetsAt: number | null, continuesByItself: boolean) => ({
+      usageLimit: { resetsAt, continuesByItself }
+    })
+    renderCard([
+      s('a', 'idle', at(NOW + 3_600_000, true)),
+      s('b', 'idle', at(NOW + 3_600_000, false)),
+      s('c', 'idle', at(null, false))
+    ])
+    expect(screen.getByText(/^At limit · continues at /)).toBeTruthy()
+    expect(screen.getByText(/^At limit · resets /)).toBeTruthy()
+    expect(screen.getByText('At usage limit')).toBeTruthy()
+  })
+})
