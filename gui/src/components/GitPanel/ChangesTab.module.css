@@ -1,3 +1,15 @@
+/* The file list and diff, with the comment bar under them. */
+.tab {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.tab > .normalLayout {
+  overflow-y: auto;
+}
+
 .normalLayout {
   display: flex;
   flex-direction: column;
@@ -15,7 +27,9 @@
 }
 
 .fileListSide {
-  flex-shrink: 0;
+  /* Gives way in a narrow panel, so the diff and its comments stay readable. */
+  flex-shrink: 1;
+  min-width: 100px;
   overflow-y: auto;
   border-right: 1px solid var(--color-border);
   padding: var(--space-3);
@@ -52,6 +66,7 @@
 }
 
 .iconBtn {
+  white-space: nowrap;
   background: none;
   border: none;
   color: var(--color-text-secondary);
@@ -74,12 +89,14 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-width: 0;
+  min-width: 220px;
   padding: var(--space-3);
 }
 
 .diffHeader {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
   align-items: center;
   justify-content: space-between;
   margin-bottom: var(--space-2);
@@ -203,6 +220,7 @@
 
 .commitActions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 

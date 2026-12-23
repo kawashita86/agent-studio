@@ -1,6 +1,6 @@
-import { useMemo } from 'react'
+import { useMemo, useRef, type ReactNode } from 'react'
 import { MultiFileDiff } from '@pierre/diffs/react'
-import type { DiffsThemeNames } from '@pierre/diffs'
+import type { DiffLineAnnotation, DiffsThemeNames, SelectedLineRange } from '@pierre/diffs'
 import styles from './PierreDiffViewer.module.css'
 
 interface PierreDiffViewerProps {
@@ -9,6 +9,12 @@ interface PierreDiffViewerProps {
   language: string
   theme: string
   filePath: string
+  lineAnnotations?: DiffLineAnnotation[]
+  renderAnnotation?: (annotation: DiffLineAnnotation) => ReactNode
+  /** Given, a "+" appears in the gutter of the hovered line; dragging it picks a range. */
+  onCommentLines?: (range: SelectedLineRange) => void
+  /** Show the whole file instead of folding unchanged lines. */
+  expandUnchanged?: boolean
 }
 
 function mapTheme(theme: string): DiffsThemeNames {
@@ -28,8 +34,17 @@ export function PierreDiffViewer({
   original,
   modified,
   theme,
-  filePath
+  filePath,
+  lineAnnotations,
+  renderAnnotation,
+  onCommentLines,
+  expandUnchanged = false
 }: PierreDiffViewerProps) {
+  // The library keeps the callback it was given; a ref keeps it current without rendering the diff again.
+  const commentRef = useRef(onCommentLines)
+  commentRef.current = onCommentLines
+  const commentable = onCommentLines !== undefined
+
   const oldFile = useMemo(
     () => ({ name: filePath, contents: original }),
     [filePath, original]
@@ -40,8 +55,18 @@ export function PierreDiffViewer({
   )
 
   const options = useMemo(
-    () => ({ theme: mapTheme(theme) }),
-    [theme]
+    () => ({
+      theme: mapTheme(theme),
+      expandUnchanged,
+      ...(commentable
+        ? {
+            enableGutterUtility: true,
+            lineHoverHighlight: 'number' as const,
+            onGutterUtilityClick: (range: SelectedLineRange) => commentRef.current?.(range)
+          }
+        : {})
+    }),
+    [theme, expandUnchanged, commentable]
   )
 
   return (
@@ -50,6 +75,8 @@ export function PierreDiffViewer({
         oldFile={oldFile}
         newFile={newFile}
         options={options}
+        lineAnnotations={lineAnnotations}
+        renderAnnotation={renderAnnotation}
         className={styles.diff}
       />
     </div>

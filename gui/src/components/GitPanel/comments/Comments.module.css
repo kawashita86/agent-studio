@@ -1,0 +1,185 @@
+.card {
+  /* A column of the diff can be a few characters wide in a narrow panel: scroll rather than squeeze. */
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-base);
+  white-space: normal;
+  text-align: left;
+}
+
+/* Comments on older code sit above the diff and must leave room for it. */
+.outdated {
+  flex-shrink: 0;
+  max-height: 40%;
+  overflow-y: auto;
+}
+
+.meta,
+.hint {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.staleNote {
+  color: var(--color-status-starting);
+  font-weight: var(--font-weight-semibold);
+}
+
+.quote {
+  margin: 0;
+  max-height: 80px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.input {
+  width: 100%;
+  min-height: 56px;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-sm);
+  resize: vertical;
+}
+
+.input:focus,
+.lineInput:focus {
+  border-color: var(--color-accent);
+  outline: none;
+}
+
+.actions,
+.barRow,
+.lineForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.button {
+  padding: 3px var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.primary,
+.primary:hover:not(:disabled) {
+  background: var(--color-action-bg);
+  border-color: var(--color-accent);
+  color: var(--color-text-inverse);
+}
+
+.lineForm {
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.lineLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.lineInput {
+  width: 90px;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+
+.bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  margin-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+
+.list {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.count,
+.fileLink {
+  border: none;
+  background: none;
+  padding: 2px 0;
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+}
+
+.count {
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: underline;
+}
+
+.fileLink {
+  color: var(--color-accent);
+  font-family: var(--font-mono);
+  margin-left: var(--space-2);
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.send {
+  margin-left: auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.error {
+  color: var(--color-status-error);
+  font-size: var(--font-size-sm);
+}
+
+.sent {
+  flex-shrink: 0;
+  padding-top: var(--space-2);
+  color: var(--color-status-running);
+  font-size: var(--font-size-sm);
+}

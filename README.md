@@ -50,6 +50,9 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
 - **Git panel** (changes with a unified or side-by-side diff, stage, commit, push, branches, read-only PR review through `gh`),
   **files browser and editor**, **free terminals** (shells per project), **Open in** (VS Code, Cursor, Zed, file manager, ...),
   **skills** toggles.
+- **Review comments**: in the Git panel's changes, point at a line and press `+` (drag for a range), or use *Add comment* with a
+  line number from the keyboard. *Send* types all comments to the agent as one message; it is disabled while the agent is stopped or
+  waits for an answer. Drafts stay in memory until sent or discarded; they are lost when the app closes.
 - **Command palette**, rebindable keys (`gui-keybindings.json`), themes, settings screen, diagnostics export, update check, import from Hydra.
 
 ## Claude plan limits

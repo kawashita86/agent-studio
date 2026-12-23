@@ -956,6 +956,9 @@ export default function App() {
             defaultProvider={config.defaultProvider}
             defaultModel={config.defaultModel}
             onClose={() => setShowGitPanel(false)}
+            agent={selectedAgent.state}
+            session={overview.snapshot?.sessions.find((s) => s.agentId === selectedAgent.state.id)}
+            onSendToAgent={sendInput}
             displayMode="split"
           />
         )}
@@ -1216,6 +1219,9 @@ export default function App() {
           defaultProvider={config.defaultProvider}
           defaultModel={config.defaultModel}
           onClose={() => setShowGitPanel(false)}
+          agent={selectedAgent.state}
+          session={overview.snapshot?.sessions.find((s) => s.agentId === selectedAgent.state.id)}
+          onSendToAgent={sendInput}
           displayMode="overlay"
         />
       )}

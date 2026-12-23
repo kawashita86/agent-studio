@@ -299,6 +299,11 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
   are fetched again, which respawns the shells of a restarted daemon, and announced), and native pieces (`OpenIn`/`ListOpenTargets`, `FsListDirs`,
   Tauri dialog + opener plugins, web clipboard). The shell stays generic: its only additions are the two plugins and
   `capabilities/default.json` (`dialog:allow-open`, `opener:allow-open-url` for `http(s)`/`mailto`).
+* **Diff review comments** (front end only, `gui/src/components/GitPanel/comments/`, not in Hydra): drafts are kept in memory per agent
+  id. A comment stores the lines it was written on; when the reloaded diff no longer has them at that place it is shown apart as
+  outdated, never under other lines. Sending re-reads the commented files and asks `ListAgents` + `GetOverview` again, then uses the
+  Chat box's `SendInput`. It refuses unless the agent runs and is not `needs-you` or starting, because the final Enter would answer
+  an open dialog. Only what the Overview detects can be refused.
 * **G2b shell additions** (`as_gui::{native, quit, gui_log}`, glue in `shell.rs`; Tauri commands `log_event`, `open_in`, `list_open_targets`,
   `quit_app`, window event `confirm-quit`; all reached from TypeScript through `RawTransport.shell`):
   * *Quit flow.* The main window's `CloseRequested` is held (`prevent_close`), the shell asks the daemon for `Status` (2 s timeout) and `quit::decide_close`

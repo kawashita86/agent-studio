@@ -73,7 +73,7 @@ export interface HydraAPI {
   renameAgent: (agentId: string, name: string) => Promise<AgentState | null>
   setAgentModel: (agentId: string, model: string) => Promise<AgentState | null>
   getAgentBuffer: (agentId: string) => Promise<string[]>
-  sendInput: (agentId: string, input: string) => void
+  sendInput: (agentId: string, input: string) => Promise<boolean>
   sendRawInput: (agentId: string, data: string) => void
   resizeAgent: (agentId: string, cols: number, rows: number) => void
   broadcast: (projectDir: string, input: string) => Promise<string[]>
@@ -221,7 +221,7 @@ export function createHydraApi(bridge: Bridge): HydraAPI {
     renameAgent: (agentId: string, name: string) => bridge.call<AgentState | null>('renameAgent', agentId, name),
     setAgentModel: (agentId: string, model: string) => bridge.call<AgentState | null>('setAgentModel', agentId, model),
     getAgentBuffer: (agentId: string) => bridge.call<string[]>('getAgentBuffer', agentId),
-    sendInput: (agentId: string, input: string) => bridge.send('sendInput', agentId, input),
+    sendInput: (agentId: string, input: string) => bridge.call<boolean>('sendInput', agentId, input),
     sendRawInput: (agentId: string, data: string) => bridge.send('sendRawInput', agentId, data),
     resizeAgent: (agentId: string, cols: number, rows: number) => bridge.send('resizeAgent', agentId, cols, rows),
     broadcast: (projectDir: string, input: string) => bridge.call<string[]>('broadcast', projectDir, input),

@@ -664,3 +664,14 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
   on an idle session, never on a new `busy`. Remove our env variables in the plugin, or a nested `opencode run` writes
   into the parent's status file.
 - Old Codex can run `npm install -g` from its update prompt: run test CLIs only with a fake HOME and npm prefix.
+
+## `@pierre/diffs` annotations and the gutter "+" (2026-12-23)
+
+- The "+" (`enableGutterUtility` + `onGutterUtilityClick`) is pointer only and lives in the shadow root: give keyboard users
+  another way in.
+- An unchanged line picked in the old column reports `side: 'deletions'` with the **old** number; map it before calling it removed.
+- Annotations in folded unchanged lines are not shown: set `expandUnchanged` then.
+- The annotation slot is created after the child's effects ran: retry `focus()` on the next frames.
+- `renderAnnotation` wrappers are keyed by index: key your own element by id.
+- `SendInput` starts a stopped agent and ends with Enter (which answers an open dialog): check the status before sending text the
+  user did not type at the terminal.

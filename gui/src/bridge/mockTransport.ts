@@ -81,7 +81,7 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     getAgentBuffer: ((id: string) => sampleTerminalBuffer(agents.find((a) => a.id === id)?.name ?? id)) as Handler,
 
     // Agent I/O (sends)
-    sendInput: noop,
+    sendInput: () => true,
     sendRawInput: noop,
     resizeAgent: noop,
     broadcast: (() => []) as Handler,
