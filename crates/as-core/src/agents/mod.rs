@@ -1,6 +1,7 @@
 //! Agents: providers, spawning, PTY management.
 
 mod blocked;
+mod draft;
 pub mod env;
 pub mod fake_pty;
 pub mod manager;

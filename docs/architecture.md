@@ -402,6 +402,16 @@ with the configured headers), and runs `claude mcp list` per Claude profile. It 
   must have left the input box (`submit::text_in_input`); while it stays, Enter is pressed again (5 times at most), never at a
   question or permission dialog. Claude gets no second Enter otherwise.
 * The input after `/rename` keeps 1.5 s distance from it. The gate closes for good after the last startup Enter.
+* **The user's text**: an input box may hold what the user typed and did not send. The app writes no Enter of its own, and a
+  restart writes nothing by itself. `agents::draft` follows the keys (not the terminal's replies): characters, pastes,
+  Backspace, Enter, Ctrl-C, Ctrl-U; history recall makes the content unknown.
+  * `/rename` is typed only into an empty box. Else it stays pending, the rest of the startup goes on, and it is typed 1.5 s
+    after the box is empty. Messages and first prompts do not wait.
+  * While `/rename` is typed, the user's keys are held and written after it, at the latest after 10 s, or at once when a
+    question comes up. Terminal replies are never held. Keys released early are never followed by a further Enter.
+* **Permission questions**: Enter answers them, so messages, first prompts and `/rename` wait, in order and without a limit, until
+  the user has answered (`Shared::asks`: Claude by its screen, Codex by its title, OpenCode by its status file).
+* Nothing is typed once the agent was asked to stop.
 
 **Windows Installer**: an app opened by the MSI inherits the Redirection Trust policy, and so do the daemon and agents: junctions made
 by a normal user fail with error 448. `as_gui::redirection_trust` reopens the app once through Explorer (marker file in the data

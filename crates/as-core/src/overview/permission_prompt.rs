@@ -15,9 +15,12 @@
 //! Esc to cancel · Tab to amend                  <- footer
 //! ```
 //!
+//! Claude Code 2.1.357 writes the footer as `tab to amend - esc to cancel` (so it may stand anywhere
+//! in its row, in any case) and wraps long options onto rows indented deeper than their number.
+//!
 //! Limits: this is a heuristic on an undocumented UI. Other dialogs of the same family ("Do you want
 //! to make this edit to X?") are recognised by the same shape; anything without a question, at least
-//! two sequentially numbered options, an "Esc to cancel" footer and a plain "Yes" option is ignored.
+//! two sequentially numbered options, an "esc to cancel" footer and a plain "Yes" option is ignored.
 //! The screen is replayed from the retained tail of the output, at the agent's current PTY size, so a
 //! terminal resized mid-dialog can render differently from what the user sees.
 
@@ -38,6 +41,8 @@ const MAX_SUMMARY_LINES: usize = 3;
 const MAX_SCANNED_ROWS: usize = 10;
 /// Most characters kept of one summary line.
 const MAX_SUMMARY_LINE_CHARS: usize = 300;
+/// Most further rows of a wrapped option.
+const MAX_OPTION_WRAPS: usize = 3;
 /// Most blank rows allowed between the options and the footer.
 const MAX_GAP_TO_FOOTER: usize = 2;
 
@@ -99,6 +104,21 @@ fn parse_option(line: &str) -> Option<(u8, String)> {
     Some((num.parse().ok()?, label.to_string()))
 }
 
+/// The column of an option's number.
+fn number_column(line: &str) -> usize {
+    line.chars().take_while(|c| !c.is_ascii_digit()).count()
+}
+
+fn is_footer(line: &str) -> bool {
+    line.to_lowercase().contains("esc to cancel")
+}
+
+/// Does `line` continue the option whose number is in `column`?
+fn wraps(line: &str, column: usize) -> bool {
+    let indent = line.chars().take_while(|c| c.is_whitespace()).count();
+    !line.trim().is_empty() && indent > column && !is_footer(line)
+}
+
 /// A solid rule: the top edge of the dialog.
 fn is_top_border(line: &str) -> bool {
     line.chars().count() >= 3 && line.chars().all(|c| "─━═".contains(c))
@@ -148,8 +168,19 @@ fn parse_dialog(rows: &[String], q: usize) -> Option<PermissionPrompt> {
         if usize::from(n) != options.len() + 1 {
             return None;
         }
-        options.push((n, label));
+        let column = number_column(&rows[i]);
+        let mut label = label;
         i += 1;
+        for row in rows[i..]
+            .iter()
+            .take(MAX_OPTION_WRAPS)
+            .take_while(|r| wraps(r, column))
+        {
+            label.push(' ');
+            label.push_str(row.trim());
+            i += 1;
+        }
+        options.push((n, label));
     }
     if options.len() < 2 {
         return None;
@@ -157,7 +188,7 @@ fn parse_dialog(rows: &[String], q: usize) -> Option<PermissionPrompt> {
     // The footer follows, after at most a couple of blank rows.
     let footer =
         (i..rows.len().min(i + 1 + MAX_GAP_TO_FOOTER)).find(|&j| !rows[j].trim().is_empty())?;
-    if !rows[footer].trim_start().starts_with("Esc to cancel") {
+    if !is_footer(&rows[footer]) {
         return None;
     }
     let allow_key = options.iter().find(|(_, l)| l == "Yes").map(|(n, _)| *n)?;

@@ -176,6 +176,8 @@ pub struct StartupOptions {
     pub enter_check: Duration,
     /// Claude: the same for the first Enter.
     pub claude_recheck: Duration,
+    /// The user's keys, held while `/rename` is typed, go out at the latest after this long.
+    pub hold_limit: Duration,
 }
 
 impl Default for StartupOptions {
@@ -196,6 +198,7 @@ impl Default for StartupOptions {
             rename_gap: CLAUDE_RENAME_DELAY,
             enter_check: Duration::from_secs(5),
             claude_recheck: Duration::from_millis(700),
+            hold_limit: Duration::from_secs(10),
         }
     }
 }

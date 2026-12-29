@@ -82,6 +82,62 @@ fn three_option_dialogs_allow_with_the_plain_yes() {
     assert_eq!(p.summary.as_deref(), Some("Edit file\nsrc/main.rs"));
 }
 
+/// Claude Code 2.1.357 on Windows.
+const WRAPPED: &str = " Bash command
+ make a dir
+ mkdir mock-dir-test
+ Do you want to proceed?
+ \u{276f} 1. Yes
+   2. Yes, and always allow access to C:\\Users\\...\\scratchpad
+      this project
+   3. Yes, and switch to auto mode - auto mode handles these prompts for you
+   4. No
+ tab to amend - esc to cancel";
+
+#[test]
+fn wrapped_options_and_a_footer_in_any_case_are_read() {
+    let p = detect_in_rows(&rows(WRAPPED)).expect("prompt");
+    assert_eq!(p.allow_key, 1);
+    assert_eq!(p.options.len(), 4);
+    assert_eq!(
+        p.options[1].1,
+        "Yes, and always allow access to C:\\Users\\...\\scratchpad this project"
+    );
+    assert_eq!(p.options[3], (4, "No".to_string()));
+    assert_eq!(
+        p.summary.as_deref(),
+        Some("Bash command\nmake a dir\nmkdir mock-dir-test")
+    );
+    let upper = WRAPPED.replace(
+        "tab to amend - esc to cancel",
+        "Tab to amend - ESC TO CANCEL",
+    );
+    assert!(detect_in_rows(&rows(&upper)).is_some());
+}
+
+#[test]
+fn the_last_option_may_wrap_up_to_three_rows() {
+    let screen = |wraps: usize, footer: &str| {
+        let more = "\n      and more".repeat(wraps);
+        rows(&format!(
+            "Do you want to proceed?\n\u{276f} 1. Yes\n  2. No, and tell Claude what to do{more}\n{footer}"
+        ))
+    };
+    for n in 1..=3 {
+        let p = detect_in_rows(&screen(n, "Esc to cancel")).expect("prompt");
+        let more = " and more".repeat(n);
+        assert_eq!(
+            p.options[1].1,
+            format!("No, and tell Claude what to do{more}")
+        );
+    }
+    assert_eq!(detect_in_rows(&screen(4, "Esc to cancel")), None);
+    // A footer indented as deep as a wrapped row is still the footer.
+    let p = detect_in_rows(&screen(0, "        esc to cancel")).expect("prompt");
+    assert_eq!(p.options[1].1, "No, and tell Claude what to do");
+    assert_eq!(detect_in_rows(&screen(1, "something else")), None);
+}
+
 #[test]
 fn a_dialog_without_a_plain_yes_is_ignored() {
     let r = rows("Do you want to proceed?\n❯ 1. Yes, once\n  2. No\nEsc to cancel");
@@ -127,4 +183,24 @@ fn garbage_never_panics() {
     );
     assert_eq!(detect_in_output(POSITIVE, 0, 0), None);
     assert_eq!(detect_in_output(&POSITIVE[37..], 80, 24), None);
+}
+
+#[test]
+fn detects_the_dialogs_of_claude_2_1_357() {
+    for (bytes, command) in [
+        (
+            &include_bytes!("fixtures/claude-2.1.357-long-command.bin")[..],
+            "os.mkdir",
+        ),
+        (
+            &include_bytes!("fixtures/claude-2.1.357-four-options.bin")[..],
+            "mkdir mock-dir-test",
+        ),
+    ] {
+        let p = detect_in_output(bytes, 120, 30).expect(command);
+        let numbers: Vec<u8> = p.options.iter().map(|(n, _)| *n).collect();
+        assert_eq!(numbers, [1, 2, 3, 4]);
+        assert_eq!((p.allow_key, p.options[3].1.as_str()), (1, "No"));
+        assert!(p.summary.expect("summary").contains(command));
+    }
 }

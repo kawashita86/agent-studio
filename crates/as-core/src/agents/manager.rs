@@ -33,6 +33,7 @@ use regex::Regex;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::broadcast;
 
+use super::draft::{Draft, Scanner};
 use super::env::{EnvOverrides, build_agent_env_from_process, claude_profile_env};
 use super::model_detect::{detect_latest_model_from_terminal_output, strip_ansi};
 use super::opencode_version::VersionCache;
@@ -69,8 +70,6 @@ pub const DEFAULT_PTY_COLS: u16 = 120;
 pub const DEFAULT_PTY_ROWS: u16 = 30;
 /// A running agent with no output for this long is "waiting".
 pub const IDLE_DETECTION_MS: u64 = 5000;
-/// `\r` sent after restarting an idle agent without prompt, to wake the CLI.
-pub const IDLE_RESTART_WAKE_DELAY: Duration = Duration::from_millis(350);
 /// Period of the idle detection poll.
 pub const ACTIVITY_POLL_INTERVAL: Duration = Duration::from_millis(2000);
 /// Claude `/rename <name>` is written this long after spawn (`--name` does not name sessions).
@@ -340,6 +339,18 @@ struct Run {
     reporter: Reporter,
     screen: ScreenCache,
     paste_mode: PasteMode,
+    /// Tells the user's keys from the terminal's replies, as they arrive.
+    keys: Scanner,
+    /// What the user has typed and not sent, by what was written to the PTY.
+    draft: Draft,
+    /// Set while `/rename` is typed: the user's keys wait here.
+    held: Option<Held>,
+}
+
+struct Held {
+    /// Tells this hold from a later one, for its time limit.
+    seq: u64,
+    chunks: Vec<Vec<u8>>,
 }
 
 /// How this process tells its status itself (Claude's session registry is read by the tracker).
@@ -496,6 +507,15 @@ const MAX_ENTER_HOLDS: u32 = 3;
 /// Further Enters for a text that stays in the input box.
 const MAX_ENTER_RETRIES: u32 = 5;
 
+/// How [`Shared::submit`] ended, unless the input was given up.
+#[derive(Clone, Copy)]
+enum Submitted {
+    /// When the last Enter was written.
+    Entered(tokio::time::Instant),
+    /// `/rename` only: the input box holds the user's text, or the agent has another name by now.
+    NotNow,
+}
+
 /// The screen replayed last during one wait: rendered again only after new output or a resize.
 #[derive(Default)]
 struct Replayed {
@@ -574,6 +594,10 @@ fn note_user_input(m: &mut Managed, data: &[u8]) -> bool {
     slow && !run.gate.as_ref().is_some_and(TrustGate::starting_slowly)
 }
 
+fn rename_command(name: &str) -> String {
+    format!("/rename {}", name.trim())
+}
+
 /// What the gate asks the user for, to tell when it changes.
 fn gate_notice(gate: &TrustGate) -> (Option<Screen>, bool) {
     (gate.waiting_on(), gate.starting_slowly())
@@ -587,7 +611,10 @@ fn mark_submitted(m: &mut Managed) {
 }
 
 fn write_pty(writer: &Arc<Mutex<Box<dyn Write + Send>>>, data: &[u8]) -> bool {
-    let mut w = writer.lock();
+    write_locked(&mut **writer.lock(), data)
+}
+
+fn write_locked(w: &mut dyn Write, data: &[u8]) -> bool {
     match w.write_all(data).and_then(|()| w.flush()) {
         Ok(()) => true,
         Err(err) => {
@@ -929,6 +956,9 @@ impl Shared {
             reporter,
             screen: ScreenCache::default(),
             paste_mode: PasteMode::default(),
+            keys: Scanner::default(),
+            draft: Draft::default(),
+            held: None,
         });
         m.stop_requested = false;
         m.state.pid = process.pid;
@@ -1054,26 +1084,36 @@ impl Shared {
             let t0 = tokio::time::Instant::now();
             let _turn = match turn {
                 Some(turn) => turn,
-                None => lock.lock_owned().await,
+                None => lock.clone().lock_owned().await,
             };
             let last = steps.len().saturating_sub(1);
             for (n, (delay, step)) in steps.into_iter().enumerate() {
                 tokio::time::sleep_until(t0 + delay).await;
                 match step {
                     StartupStep::Rename(name) => {
-                        let command = format!("/rename {name}");
-                        let Some(entered) = shared
+                        let command = rename_command(&name);
+                        let Some(submitted) = shared
                             .submit(&id, run_id, &writer, &command, Input::Command)
                             .await
                         else {
                             return;
                         };
-                        shared.rename_written(&id, run_id, &name);
                         if closes && n == last {
                             shared.close_gate(&id, run_id);
                         }
-                        // What follows too soon is read as one paste with the command.
-                        tokio::time::sleep_until(entered + shared.startup.rename_gap).await;
+                        match submitted {
+                            Submitted::Entered(at) => {
+                                shared.finish_rename(&id, run_id, &name, at).await;
+                            }
+                            // The rest of the startup does not wait for the user.
+                            Submitted::NotNow => shared.spawn_deferred_rename(
+                                &id,
+                                run_id,
+                                lock.clone(),
+                                writer.clone(),
+                                name,
+                            ),
+                        }
                     }
                     StartupStep::Prompt(text) => {
                         {
@@ -1096,6 +1136,74 @@ impl Shared {
                 }
             }
         });
+    }
+
+    /// Type a `/rename` that found the user's text in the input box, once that text is gone. The
+    /// input lock is not held meanwhile.
+    fn spawn_deferred_rename(
+        self: &Arc<Self>,
+        id: &str,
+        run_id: u64,
+        lock: Arc<tokio::sync::Mutex<()>>,
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+        name: String,
+    ) {
+        let (shared, id) = (self.clone(), id.to_string());
+        self.handle.spawn(async move {
+            loop {
+                match shared.rename_ready(&id, run_id, &name) {
+                    None => return,
+                    Some(false) => {
+                        tokio::time::sleep(shared.startup.poll).await;
+                        continue;
+                    }
+                    Some(true) => {}
+                }
+                // What follows the user's Enter at once is read as one paste with it.
+                tokio::time::sleep(shared.startup.rename_gap).await;
+                let _turn = lock.lock().await;
+                // Another task may have typed it meanwhile.
+                if shared.rename_ready(&id, run_id, &name).is_none() {
+                    return;
+                }
+                let command = rename_command(&name);
+                match shared
+                    .submit(&id, run_id, &writer, &command, Input::Command)
+                    .await
+                {
+                    Some(Submitted::NotNow) => {}
+                    Some(Submitted::Entered(at)) => {
+                        return shared.finish_rename(&id, run_id, &name, at).await;
+                    }
+                    None => return,
+                }
+            }
+        });
+    }
+
+    /// `None`: this rename is over (written, renamed again, or the process is gone or stopping).
+    /// Else whether the input box is free for it.
+    fn rename_ready(&self, id: &str, run_id: u64, name: &str) -> Option<bool> {
+        if !self.alive(id, run_id) {
+            return None;
+        }
+        let inner = self.inner.lock();
+        let m = &inner.agents[inner.idx(id)?];
+        let run = m.run.as_ref()?;
+        (m.rename_pending && m.state.name.trim() == name).then(|| run.draft.is_empty())
+    }
+
+    /// After the Enter of `/rename`, with the input lock still held.
+    async fn finish_rename(
+        &self,
+        id: &str,
+        run_id: u64,
+        name: &str,
+        entered: tokio::time::Instant,
+    ) {
+        self.rename_written(id, run_id, name);
+        // What follows too soon is read as one paste with the command.
+        tokio::time::sleep_until(entered + self.startup.rename_gap).await;
     }
 
     /// `/rename name` was submitted: nothing is pending, unless the agent was renamed again.
@@ -1213,9 +1321,40 @@ impl Shared {
         Some(gate.blocked())
     }
 
+    /// Must the app keep its hands off now: a startup question, a wrong model, or a permission
+    /// question? `None`: the process is gone.
+    async fn look(&self, id: &str, run_id: u64, last: &mut Replayed) -> Option<bool> {
+        Some(self.look_at_startup(id, run_id, last).await? || self.asks(id, run_id, last).await?)
+    }
+
+    /// Does the CLI ask for a permission or a choice? Enter would answer it. `None`: the process
+    /// is gone.
+    async fn asks(&self, id: &str, run_id: u64, last: &mut Replayed) -> Option<bool> {
+        let file = {
+            let inner = self.inner.lock();
+            let m = &inner.agents[inner.idx(id)?];
+            let run = m.run.as_ref().filter(|r| r.run_id == run_id)?;
+            match (&run.reporter, m.state.provider) {
+                (Reporter::Codex(title), _) => {
+                    return Some(title.status() == Some(OverviewStatus::NeedsYou));
+                }
+                (Reporter::Opencode(file, _), _) => Some(file.clone()),
+                (Reporter::None, ProviderId::Claude) => None,
+                (Reporter::None, _) => return Some(false),
+            }
+        };
+        if let Some(file) = file {
+            let status = file.read().and_then(|r| r.live.status);
+            return Some(status.is_some_and(|s| s.status == OverviewStatus::NeedsYou));
+        }
+        let screen = self.replay(id, run_id, last).await?;
+        let rows: Vec<String> = screen.lines().map(str::to_string).collect();
+        Some(detect_in_rows(&rows).is_some())
+    }
+
     /// [`Self::apply_screen`] with the current screen, unless the startup is over (an agent that
     /// prints the words of a dialog then is not held). `None`: the process is gone.
-    async fn look(&self, id: &str, run_id: u64, last: &mut Replayed) -> Option<bool> {
+    async fn look_at_startup(&self, id: &str, run_id: u64, last: &mut Replayed) -> Option<bool> {
         let (open, model) = {
             let inner = self.inner.lock();
             let run = inner.agents[inner.idx(id)?].run.as_ref()?;
@@ -1447,6 +1586,7 @@ impl Shared {
     async fn wait_until_clear(&self, id: &str, run_id: u64, last: &mut Replayed) -> bool {
         // The gate has its own limit; this one is for a wrong model.
         let mut deadline = None;
+        let mut asked = false;
         loop {
             match self.wait_for_gate(id, run_id, last).await {
                 GateOutcome::Go => {}
@@ -1456,9 +1596,22 @@ impl Shared {
                     return false;
                 }
             }
-            match self.look(id, run_id, last).await {
+            match self.look_at_startup(id, run_id, last).await {
                 None => return false,
-                Some(false) => return true,
+                Some(false) => match self.asks(id, run_id, last).await {
+                    None => return false,
+                    Some(false) => return true,
+                    // The user answers when they like: no limit, and nothing is lost.
+                    Some(true) => {
+                        if !self.alive(id, run_id) {
+                            return false;
+                        }
+                        if !std::mem::replace(&mut asked, true) {
+                            tracing::info!(agent = %id, "the input waits for the answer to a question");
+                        }
+                        tokio::time::sleep(self.startup.poll).await;
+                    }
+                },
                 Some(true) => {
                     let now = tokio::time::Instant::now();
                     if now >= *deadline.get_or_insert(now + self.startup.trust_timeout) {
@@ -1510,6 +1663,95 @@ impl Shared {
             }
             tokio::time::sleep(self.startup.poll).await;
         }
+    }
+
+    // ── the user's keys ─────────────────────────────────────────────────────
+
+    /// The user's `data` is being written to the PTY.
+    fn user_typed(&self, m: &mut Managed, data: &[u8]) {
+        if let Some(run) = m.run.as_mut() {
+            let answering = run.gate.as_ref().is_some_and(TrustGate::holding);
+            run.draft.feed(data, !answering);
+        }
+        if note_user_input(m, data) {
+            self.emit(AgentEvent::Reported {
+                agent_id: m.state.id.clone(),
+            });
+        }
+    }
+
+    /// Before `/rename` or its Enter. False when the input box holds the user's text; else their
+    /// keys are held from here on, until [`Self::release_keys`].
+    fn claim_input_box(
+        self: &Arc<Self>,
+        m: &mut Managed,
+        writer: &Arc<Mutex<Box<dyn Write + Send>>>,
+    ) -> bool {
+        let Some(run) = m.run.as_mut() else {
+            return false;
+        };
+        if !run.draft.is_empty() {
+            tracing::info!(agent = %m.state.id, "rename waits for the text the user has not sent");
+            m.rename_pending = true;
+            self.emit(AgentEvent::Changed);
+            return false;
+        }
+        if run.held.is_none() {
+            // Only has to be unique.
+            let seq = self.next_run_id.fetch_add(1, Ordering::Relaxed);
+            run.held = Some(Held {
+                seq,
+                chunks: Vec::new(),
+            });
+            let (shared, id, run_id) = (self.clone(), m.state.id.clone(), run.run_id);
+            let writer = writer.clone();
+            self.handle.spawn(async move {
+                tokio::time::sleep(shared.startup.hold_limit).await;
+                shared.release_keys(&id, run_id, &writer, Some(seq));
+            });
+        }
+        true
+    }
+
+    /// Write the held keys, if any; `only` this hold. The writer is locked before the keys are
+    /// taken (as in `send_raw_input`), so that nothing gets between them.
+    fn release_keys(
+        &self,
+        id: &str,
+        run_id: u64,
+        writer: &Arc<Mutex<Box<dyn Write + Send>>>,
+        only: Option<u64>,
+    ) {
+        let mut out = writer.lock();
+        let chunks = {
+            let mut inner = self.inner.lock();
+            let Some(idx) = inner.idx(id) else { return };
+            let m = &mut inner.agents[idx];
+            let Some(run) = m.run.as_mut().filter(|r| r.run_id == run_id) else {
+                return;
+            };
+            if only.is_some_and(|seq| run.held.as_ref().is_none_or(|h| h.seq != seq)) {
+                return;
+            }
+            let Some(held) = run.held.take() else { return };
+            for chunk in &held.chunks {
+                self.user_typed(m, chunk);
+            }
+            held.chunks
+        };
+        if !chunks.is_empty() {
+            let bytes: usize = chunks.iter().map(Vec::len).sum();
+            tracing::info!(agent = %id, chunks = chunks.len(), bytes, "held keys released");
+        }
+        for chunk in chunks {
+            write_locked(&mut **out, &chunk);
+        }
+    }
+
+    fn has_draft(&self, id: &str) -> bool {
+        let inner = self.inner.lock();
+        let run = inner.idx(id).and_then(|i| inner.agents[i].run.as_ref());
+        run.is_some_and(|r| !r.draft.is_empty())
     }
 
     /// Is this process still there, and not asked to stop?
@@ -1609,6 +1851,8 @@ impl Shared {
                 if !self.look(id, run_id, last).await? {
                     break screen;
                 }
+                // The keys may be what answers the question.
+                self.release_keys(id, run_id, writer, None);
                 if !self.wait_until_clear(id, run_id, last).await {
                     return None;
                 }
@@ -1616,12 +1860,12 @@ impl Shared {
             if !submit::text_in_input(&screen, provider, input) {
                 break;
             }
-            let rows: Vec<String> = screen.lines().map(str::to_string).collect();
-            if provider == ProviderId::Claude && detect_in_rows(&rows).is_some() {
-                break;
-            }
             if !self.alive(id, run_id) {
                 return None;
+            }
+            // Keys released meanwhile: the Enter would send them along.
+            if kind == Input::Command && self.has_draft(id) {
+                break;
             }
             attempt += 1;
             tracing::info!(agent = %id, kind = kind.kind(), attempt, "Enter pressed");
@@ -1633,15 +1877,30 @@ impl Shared {
 
     /// Type `input`, wait until it shows, then Enter, and again while the text stays in the input
     /// box; nothing while the gate sees a question. The caller holds the agent's input lock.
-    /// Returns when the last Enter was written; `None` when the input was given up.
+    /// `None` when the input was given up.
     async fn submit(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         run_id: u64,
         writer: &Arc<Mutex<Box<dyn Write + Send>>>,
         input: &str,
         kind: Input,
-    ) -> Option<tokio::time::Instant> {
+    ) -> Option<Submitted> {
+        let submitted = self.type_and_enter(id, run_id, writer, input, kind).await;
+        if kind == Input::Command {
+            self.release_keys(id, run_id, writer, None);
+        }
+        submitted
+    }
+
+    async fn type_and_enter(
+        self: &Arc<Self>,
+        id: &str,
+        run_id: u64,
+        writer: &Arc<Mutex<Box<dyn Write + Send>>>,
+        input: &str,
+        kind: Input,
+    ) -> Option<Submitted> {
         let needle = submit::echo_needle(input);
         let mut last = Replayed::default();
         let mut holds = 0;
@@ -1659,7 +1918,17 @@ impl Shared {
                 let mut inner = self.inner.lock();
                 let i = inner.idx(id)?;
                 let m = &mut inner.agents[i];
-                let run = m.run.as_mut().filter(|r| r.run_id == run_id)?;
+                m.run.as_ref().filter(|r| r.run_id == run_id)?;
+                // Asked to stop while the gate was waiting.
+                if m.stop_requested || self.shutdown.load(Ordering::Relaxed) {
+                    return None;
+                }
+                if kind == Input::Command
+                    && (input != rename_command(&m.state.name) || !self.claim_input_box(m, writer))
+                {
+                    return Some(Submitted::NotNow);
+                }
+                let run = m.run.as_mut()?;
                 let paste_mode = run.paste_mode.on();
                 if let Some(gate) = run.gate.as_mut() {
                     gate.typing(input);
@@ -1701,6 +1970,7 @@ impl Shared {
                     return None;
                 }
                 tracing::info!(agent = %id, "a question came up before Enter: holding it");
+                self.release_keys(id, run_id, writer, None);
                 if !self.wait_until_clear(id, run_id, &mut last).await {
                     return None;
                 }
@@ -1716,13 +1986,24 @@ impl Shared {
         };
 
         {
-            // Also the first prompt, which is not user input: a turn starts.
             let mut inner = self.inner.lock();
-            if let Some(i) = inner.idx(id)
-                && let Some(run) = inner.agents[i].run.as_mut()
-                && run.run_id == run_id
-                && let Reporter::Codex(title) = &mut run.reporter
-            {
+            let i = inner.idx(id)?;
+            let m = &mut inner.agents[i];
+            m.run.as_ref().filter(|r| r.run_id == run_id)?;
+            if m.stop_requested || self.shutdown.load(Ordering::Relaxed) {
+                return None;
+            }
+            // The hold may have ended meanwhile, and the user typed.
+            if kind == Input::Command && !self.claim_input_box(m, writer) {
+                return Some(Submitted::NotNow);
+            }
+            let run = m.run.as_mut()?;
+            // A message takes what the user had typed with it.
+            if kind != Input::Command {
+                run.draft.clear();
+            }
+            // Also the first prompt, which is not user input: a turn starts.
+            if let Reporter::Codex(title) = &mut run.reporter {
                 title.on_user_input(b"\r");
             }
         }
@@ -1731,6 +2012,11 @@ impl Shared {
         tracing::info!(agent = %id, kind = kind.kind(), attempt = 1, "Enter pressed");
         write_pty(writer, b"\r");
         let mut entered = tokio::time::Instant::now();
+        if kind == Input::Command && !recognised {
+            // Nothing tells when the box is free: keys right after the Enter would be a paste.
+            tokio::time::sleep(submit::INPUT_SUBMIT_DELAY).await;
+            self.release_keys(id, run_id, writer, None);
+        }
         if let (false, Some(before), Some(needle)) = (recognised, late, &needle) {
             recognised = self
                 .shows_late(id, run_id, provider, input, needle, before, &mut last)
@@ -1751,7 +2037,7 @@ impl Shared {
         {
             run.check_model = false;
         }
-        Some(entered)
+        Some(Submitted::Entered(entered))
     }
 
     // ── killing ─────────────────────────────────────────────────────────────
@@ -2068,8 +2354,6 @@ impl AgentManager {
         let mut inner = shared.inner.lock();
         let idx = inner.idx(id)?;
         let previous = inner.agents[idx].state.status;
-        let wake =
-            previous == AgentStatus::Idle && inner.agents[idx].state.initial_prompt.is_empty();
         if inner.count_active(Some(id)) >= MAX_CONCURRENT_AGENTS_HARD_LIMIT {
             return Some(inner.agents[idx].state.clone());
         }
@@ -2087,33 +2371,8 @@ impl AgentManager {
         m.stop_requested = false;
         m.notified_idle = false;
         m.last_output_at = 0;
-        match shared.spawn_locked(&mut inner, idx) {
-            SpawnOutcome::Capped => {
-                let m = &mut inner.agents[idx];
-                shared.update_status(m, previous);
-            }
-            SpawnOutcome::Spawned if wake => {
-                let run_id = inner.agents[idx]
-                    .run
-                    .as_ref()
-                    .map(|r| (r.run_id, r.writer.clone()));
-                if let Some((run_id, writer)) = run_id {
-                    let lock = inner.agents[idx].input_lock.clone();
-                    let (shared, id) = (shared.clone(), id.to_string());
-                    shared.handle.clone().spawn(async move {
-                        tokio::time::sleep(IDLE_RESTART_WAKE_DELAY).await;
-                        // In turn with messages, and never an answer to a startup question.
-                        let _turn = lock.lock().await;
-                        if shared
-                            .wait_until_clear(&id, run_id, &mut Replayed::default())
-                            .await
-                        {
-                            write_pty(&writer, b"\r");
-                        }
-                    });
-                }
-            }
-            _ => {}
+        if shared.spawn_locked(&mut inner, idx) == SpawnOutcome::Capped {
+            shared.update_status(&mut inner.agents[idx], previous);
         }
         Some(inner.agents[idx].state.clone())
     }
@@ -2218,11 +2477,12 @@ impl AgentManager {
         self.shared.queue_locked(&mut inner, idx, input.to_string())
     }
 
-    /// Write raw bytes (keystrokes) to the PTY, starting the process when needed.
+    /// Write raw bytes (keystrokes) to the PTY, starting the process when needed. While `/rename`
+    /// is typed, keys are held and written after it.
     pub fn send_raw_input(&self, id: &str, data: &[u8]) -> bool {
         self.shared
             .check_opencode_version(|m| m.state.id == id && m.run.is_none());
-        let writer = {
+        let (run_id, writer) = {
             let mut inner = self.shared.inner.lock();
             let Some(idx) = inner.idx(id) else {
                 return false;
@@ -2230,17 +2490,40 @@ impl AgentManager {
             if !self.shared.ensure_process(&mut inner, idx) {
                 return false;
             }
-            if note_user_input(&mut inner.agents[idx], data) {
-                self.shared.emit(AgentEvent::Reported {
-                    agent_id: id.to_string(),
-                });
-            }
             let Some(run) = &inner.agents[idx].run else {
                 return false;
             };
-            run.writer.clone()
+            (run.run_id, run.writer.clone())
         };
-        write_pty(&writer, data);
+        // Before deciding what to write: see `Shared::release_keys`.
+        let mut out = writer.lock();
+        let chunks = {
+            let mut inner = self.shared.inner.lock();
+            let Some(idx) = inner.idx(id) else {
+                return false;
+            };
+            let m = &mut inner.agents[idx];
+            let Some(run) = m.run.as_mut().filter(|r| r.run_id == run_id) else {
+                return false;
+            };
+            let keys = run.keys.has_keys(data);
+            let asking = run.gate.as_ref().is_some_and(TrustGate::holding);
+            let mut chunks = Vec::new();
+            if asking {
+                chunks = run.held.take().map(|h| h.chunks).unwrap_or_default();
+            } else if keys && let Some(held) = run.held.as_mut() {
+                held.chunks.push(data.to_vec());
+                return true;
+            }
+            chunks.push(data.to_vec());
+            for chunk in &chunks {
+                self.shared.user_typed(m, chunk);
+            }
+            chunks
+        };
+        for chunk in chunks {
+            write_locked(&mut **out, &chunk);
+        }
         true
     }
 
@@ -2434,7 +2717,16 @@ impl AgentManager {
             vec![0x1b]
         };
         tracing::info!(agent = id, allow, prompt = %prompt.id, "answering permission prompt");
-        if self.send_raw_input(id, &key) {
+        // Not through `send_raw_input`: an answer is no text in the input box, and is not held.
+        let writer = {
+            let mut inner = self.shared.inner.lock();
+            let m = inner.idx(id).map(|i| &mut inner.agents[i]);
+            let m = m.ok_or(PermissionAnswerError::WriteFailed)?;
+            note_user_input(m, &key);
+            let run = m.run.as_ref().ok_or(PermissionAnswerError::WriteFailed)?;
+            run.writer.clone()
+        };
+        if write_pty(&writer, &key) {
             Ok(())
         } else {
             Err(PermissionAnswerError::WriteFailed)
@@ -3966,19 +4258,161 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sends_an_initial_enter_when_restarting_an_idle_session_without_prompt() {
+    async fn a_restart_of_an_idle_session_never_sends_what_the_user_types() {
+        for provider in [ProviderId::Claude, ProviderId::Codex, ProviderId::Opencode] {
+            let backend = FakePtyBackend::new();
+            let manager = manager_with(&backend);
+            use_opencode(&manager, "/nonexistent/opencode");
+            let mut p = persisted("idle1", "s1", None);
+            p.provider = Some(provider);
+            manager.hydrate_workspace_agents(&[p]);
+            manager.restart("idle1").unwrap();
+            let pty = backend.ptys()[0].clone();
+            assert!(manager.send_raw_input("idle1", b"a"));
+            match provider {
+                ProviderId::Opencode => pty.emit_data(b"\x1b]0;OpenCode\x07"),
+                _ => ready(&pty),
+            }
+            pause(500).await;
+            assert!(manager.send_raw_input("idle1", b"b"));
+            pause(2000).await;
+            assert_eq!(pty.written(), "ab", "{provider:?}");
+        }
+    }
+
+    // ── the user's text ─────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn a_rename_waits_for_the_users_text_and_messages_do_not() {
         let backend = FakePtyBackend::new();
         let manager = manager_with(&backend);
-        manager.hydrate_workspace_agents(&[persisted("idle1", "s1", None)]);
-        manager.restart("idle1").unwrap();
+        let pty = ready_agent(&manager, &backend, ProviderId::Claude).await;
+        let id = backend_id(&manager);
+        manager.send_raw_input(&id, b"hel");
+        manager.rename_agent(&id, "A");
+        manager.rename_agent(&id, "B");
+        pause(800).await;
+        assert_eq!(pty.written(), "hel");
+        assert!(manager.export_workspace_agents(false)[0].rename_pending);
+        manager.send_input(&id, "chat");
+        wait_for("rename", || pty.written() == "helchat\r/rename B\r").await;
+        wait_for("flag cleared", || {
+            !manager.export_workspace_agents(false)[0].rename_pending
+        })
+        .await;
+        pause(800).await;
+        assert_eq!(pty.written(), "helchat\r/rename B\r", "once");
+    }
+
+    #[tokio::test]
+    async fn a_rename_follows_the_users_own_enter() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        let pty = ready_agent(&manager, &backend, ProviderId::Claude).await;
+        let id = backend_id(&manager);
+        manager.send_raw_input(&id, b"hel");
+        manager.rename_agent(&id, "A");
+        pause(500).await;
+        assert_eq!(pty.written(), "hel");
+        manager.send_raw_input(&id, b"\r");
+        wait_for("rename", || pty.written() == "hel\r/rename A\r").await;
+    }
+
+    #[tokio::test]
+    async fn the_first_prompt_does_not_wait_for_a_deferred_rename() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        manager.create(named_with_prompt()).await.unwrap();
         let pty = backend.ptys()[0].clone();
-        pty.emit_data(b"Do you trust the files in this folder?");
-        tokio::time::sleep(IDLE_RESTART_WAKE_DELAY + Duration::from_millis(250)).await;
-        assert_eq!(pty.written(), "", "it would answer the question");
-        assert!(manager.send_raw_input("idle1", b"\x1b[B"));
-        assert!(manager.send_raw_input("idle1", b"\r"));
+        manager.send_raw_input(&backend_id(&manager), b"x");
         ready(&pty);
-        wait_for("wake enter", || pty.written() == "\x1b[B\r\r").await;
+        // The prompt takes the typed text with it, which frees the box.
+        wait_for("prompt, then rename", || {
+            pty.written() == "xdo it\r/rename EP\r"
+        })
+        .await;
+    }
+
+    /// A ready Claude agent whose `/rename N` is typed and not yet entered.
+    async fn renaming(manager: &AgentManager, backend: &FakePtyBackend) -> (String, FakePty) {
+        let pty = ready_agent(manager, backend, ProviderId::Claude).await;
+        let id = backend_id(manager);
+        manager.rename_agent(&id, "N");
+        wait_for("command", || pty.written() == "/rename N").await;
+        (id, pty)
+    }
+
+    #[tokio::test]
+    async fn keys_typed_during_a_rename_follow_it_and_replies_do_not_wait() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| {
+            o.echo_timeout = Duration::from_secs(20);
+            o.hold_limit = Duration::from_secs(60);
+        });
+        let (id, pty) = renaming(&manager, &backend).await;
+        assert!(manager.send_raw_input(&id, b"ab"));
+        assert!(manager.send_raw_input(&id, b"\x1b[I"));
+        assert!(manager.send_raw_input(&id, b"c"));
+        assert_eq!(pty.written(), "/rename N\x1b[I");
+        input_box(&pty, ProviderId::Claude, "/rename N");
+        wait_for("Enter", || enters(&pty) == 1).await;
+        input_box(&pty, ProviderId::Claude, "");
+        wait_for("keys", || pty.written() == "/rename N\x1b[I\rabc").await;
+        pause(500).await;
+        assert_eq!(pty.written(), "/rename N\x1b[I\rabc");
+    }
+
+    #[tokio::test]
+    async fn held_keys_go_out_after_the_limit_and_are_not_entered() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| {
+            o.echo_timeout = Duration::from_secs(20);
+            o.hold_limit = Duration::from_millis(300);
+        });
+        let (id, pty) = renaming(&manager, &backend).await;
+        manager.send_raw_input(&id, b"abc");
+        wait_for("released", || pty.written() == "/rename Nabc").await;
+        input_box(&pty, ProviderId::Claude, "/rename Nabc");
+        pause(800).await;
+        assert_eq!(
+            pty.written(),
+            "/rename Nabc",
+            "an Enter would send their text"
+        );
+        assert!(manager.export_workspace_agents(false)[0].rename_pending);
+    }
+
+    #[tokio::test]
+    async fn held_keys_go_out_when_a_question_comes_up() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_timed(&backend, |o| {
+            o.echo_timeout = Duration::from_secs(60);
+            o.hold_limit = Duration::from_secs(60);
+        });
+        create_prompted(&manager, ProviderId::Claude, "EP").await;
+        let pty = backend.ptys()[0].clone();
+        ready(&pty);
+        wait_for("command", || pty.written() == "/rename EP").await;
+        manager.send_raw_input(&backend_id(&manager), b"x");
+        assert_eq!(pty.written(), "/rename EP");
+        pty.emit_data(TRUST);
+        wait_for("released", || pty.written() == "/rename EPx").await;
+    }
+
+    #[tokio::test]
+    async fn nothing_is_typed_once_the_agent_was_asked_to_stop() {
+        let backend = FakePtyBackend::new();
+        let manager = manager_with(&backend);
+        let agent = manager.create(named_with_prompt()).await.unwrap();
+        let pty = backend.ptys()[0].clone();
+        pty.emit_data(TRUST);
+        wait_for("dialog seen", || manager.has_reported_status(&agent.id)).await;
+        assert!(manager.kill(&agent.id));
+        // The question goes away while the process is still there.
+        manager.send_raw_input(&agent.id, b"1");
+        pty.emit_data(MAIN_UI);
+        pause(3600).await;
+        assert_eq!(pty.written(), "1");
     }
 
     #[tokio::test]
@@ -5138,6 +5572,40 @@ mod tests {
             pty.emit_data(question);
             pause(4500).await;
             assert_eq!(pty.written(), "do it\r", "{provider:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_typed_at_a_permission_question_until_it_is_answered() {
+        let codex_asks = "\x1b]0;[ ! ] Action Required | p\x07";
+        for (provider, question, answered) in [
+            (
+                ProviderId::Claude,
+                PERMISSION_DIALOG,
+                "\x1b[2J\x1b[Hback to work",
+            ),
+            (
+                ProviderId::Codex,
+                codex_asks.as_bytes(),
+                "\x1b]0;\u{280b} p\x07",
+            ),
+        ] {
+            let backend = FakePtyBackend::new();
+            let manager = manager_with(&backend);
+            let pty = ready_agent(&manager, &backend, provider).await;
+            let id = backend_id(&manager);
+            pty.emit_data(question);
+            manager.send_input(&id, "do 1 thing");
+            manager.send_input(&id, "and another");
+            pause(400).await;
+            manager.rename_agent(&id, "name 1");
+            pause(400).await;
+            assert_eq!(pty.written(), "", "{provider:?}");
+            pty.emit_data(answered.as_bytes());
+            wait_for("both messages, in order", || {
+                pty.written().starts_with("do 1 thing\rand another\r")
+            })
+            .await;
         }
     }
 

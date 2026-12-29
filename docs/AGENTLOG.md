@@ -716,3 +716,15 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - Never send a second Enter blindly: it approves a permission dialog that opened after the first.
 - OpenCode 1.x prints its session id only at exit, which a restart kills: the status plugin reports it.
 - Replaying a screen is CPU work: `spawn_blocking` in async code.
+
+## Fourth Windows test: the app sent what the user typed (2026-12-29)
+
+- Never write an Enter that belongs to no text of the app. The "wake-up" Enter after a restart sent the user's first letters,
+  because waiting for a ready CLI moved it to the moment they type. It is gone.
+- An input box may hold the user's text. Type a command of your own only into an empty one, and hold their keys meanwhile.
+- The terminal's replies and reports come the same way as keys. Tell them apart before judging what the user typed.
+- A Chat message sent while a CLI asked for a permission answered "Yes" with its Enter, and was lost. Look for a question before
+  typing, not only during the startup.
+- A gate that waits can outlive a stop request: check for it again before typing.
+- Claude 2.1.357 wraps long permission options and writes `tab to amend - esc to cancel`: do not anchor on the start of the
+  footer or on one row per option.
