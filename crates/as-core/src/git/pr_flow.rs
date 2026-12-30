@@ -106,8 +106,8 @@ impl GitRunner {
         })
     }
 
-    /// The branch `branch` was created from, by its reflog, when origin has it too.
-    fn created_from(&self, root: &Path, branch: &str) -> Option<String> {
+    /// What `branch` was created from, by its reflog, without the ref prefixes.
+    pub(crate) fn created_from_name(&self, root: &Path, branch: &str) -> Option<String> {
         let log = self
             .git(root, &args!["reflog", "show", "--format=%gs", branch, "--"])
             .ok()?;
@@ -116,8 +116,13 @@ impl GitRunner {
         let name = name.strip_prefix("refs/remotes/").unwrap_or(name);
         let name = name.strip_prefix("refs/heads/").unwrap_or(name);
         let name = name.strip_prefix("origin/").unwrap_or(name);
-        (name != branch && self.has_ref(root, &format!("refs/remotes/origin/{name}")))
-            .then(|| name.to_string())
+        (name != branch && name != "HEAD" && !name.starts_with('-')).then(|| name.to_string())
+    }
+
+    /// [`Self::created_from_name`], when origin has that branch too.
+    fn created_from(&self, root: &Path, branch: &str) -> Option<String> {
+        self.created_from_name(root, branch)
+            .filter(|name| self.has_ref(root, &format!("refs/remotes/origin/{name}")))
     }
 
     /// What a pull request of the current branch over `base` would hold; `head` is the commit an

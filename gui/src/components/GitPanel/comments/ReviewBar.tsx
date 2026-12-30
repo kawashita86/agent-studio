@@ -1,7 +1,7 @@
 // The bar under the Changes tab: how many comments there are, and what to do with them.
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { AgentStatus } from '@shared/types'
+import type { AgentStatus, ProviderId } from '@shared/types'
 import type { OverviewSession } from '@shared/overview/types'
 import { ConfirmDialog } from '../../shared/ConfirmDialog'
 import { CommentCard, CommentEditor } from './CommentCard'
@@ -17,6 +17,7 @@ export interface ReviewAgent {
   id: string
   name: string
   status: AgentStatus
+  provider?: ProviderId
 }
 
 interface ReviewBarProps {

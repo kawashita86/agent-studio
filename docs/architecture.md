@@ -199,7 +199,7 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     `GitStage`/`GitUnstage`, `GitCommit` (stages the listed files, else commits the index), `GitPush`, `GitBranches`, `GitCheckout`,
     `GitCreateBranch`, `GitFileContents`, `GitWorktreeCreate`/`GitWorktreeRemove`, `GitPrFetch`/`GitPrFileDiff` (read-only `gh`).
     Pull request of the checked-out branch (see *Pull request loop* below): `GitPrStatus`, `GitPrRepo`, `GitPrRange`,
-    `GitPrPush`, `GitPrCreate`, `GitPrMerge`, `GitPrCheckLog`.
+    `GitPrPush`, `GitPrCreate`, `GitPrMerge`, `GitPrCheckLog`. Review by a second model: `GetReviewScope`, `StartReview`, `GetReviewResult`.
     `GIT_TERMINAL_PROMPT=0`, timeouts (30 s, 60 s for push/gh), mutations serialized per repository root. A folder that is not a
     repository answers an empty `GitStatus { is_repo: false }`; a missing `git`/`gh` is an error text the panel shows.
   * *files*: `FsReadDir`, `FsReadFile` (1 MiB cap, binary and too-large placeholders), `FsReadImage` (png/jpg/gif/webp/svg/avif/bmp/ico only, 5 MiB cap, same path checks; answers `ImageData` with base64 bytes for the Markdown preview), `FsMtime` (the viewers poll it every second;
@@ -336,6 +336,25 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
   `##[error]`; "Send to agent" previews the message and uses the same `sendBlocker` as the diff comments.
   These requests are answered outside the client's request queue (`connection::answered_aside`), so a slow `gh` does not
   hold back typed keys. An older daemon answers "malformed request", which the bridge turns into a readable message.
+* **Second-model review** (`as_core::{review, git::review_diff}`, `gui/src/components/GitPanel/SecondReview/`, not in
+  Hydra): another CLI reads what an agent changed and can change nothing. `GetReviewScope` / `StartReview` diff the working
+  tree against the merge base of the given base, else the branch this one was created from, else `origin/HEAD`, else the
+  last commit (the branch itself as base: its upstream), plus untracked, not ignored text files. Binary files are left out,
+  and whole files past 300 000 characters (named in the prompt and in the scope). The index is not written. The run is a
+  headless run with its own arguments, the prompt on stdin and a short label as its stored `prompt`; `HeadlessRun.review`
+  holds the scope. How each reviewer is kept read-only (`review::invocation`, pinned by tests):
+
+  | CLI | What prevents writes |
+  |---|---|
+  | Claude | `--tools Read,Glob,Grep --permission-mode dontAsk --strict-mcp-config --setting-sources user` (plan mode is not read-only) |
+  | Codex | `exec --sandbox read-only` |
+  | OpenCode | no sandbox: `OPENCODE_CONFIG_CONTENT` denies `*` and allows read, grep, glob, list, globally and for the `build` agent; `OPENCODE_PERMISSION` is removed; 2.x gets `--standalone`; an unreadable version refuses the review |
+
+  The program that passed preflight is the one that runs. `GetReviewResult` reads the answer out of the run's log (per CLI),
+  parses the JSON object it ends with (else the plain text is offered) and compares a hash of the diff with the one that was
+  reviewed. The three requests are answered aside of the request queue. A new request and not a flag of `StartHeadlessRun`,
+  so that an older daemon refuses it. Not covered: hooks, plugins and MCP servers that the user's or the project's own
+  CLI configuration start (Claude hooks, OpenCode plugins, Codex MCP servers are outside these limits).
 * **G2b shell additions** (`as_gui::{native, quit, gui_log}`, glue in `shell.rs`; Tauri commands `log_event`, `open_in`, `list_open_targets`,
   `quit_app`, window event `confirm-quit`; all reached from TypeScript through `RawTransport.shell`):
   * *Quit flow.* The main window's `CloseRequested` is held (`prevent_close`), the shell asks the daemon for `Status` (2 s timeout) and `quit::decide_close`

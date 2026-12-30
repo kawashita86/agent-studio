@@ -5,6 +5,7 @@ import type { OverviewSession } from '@shared/overview/types'
 import type { GitBranchPr, GitPrCheck } from '../../../bridge/generated'
 import { ConfirmDialog } from '../../shared/ConfirmDialog'
 import type { ReviewAgent } from '../comments/ReviewBar'
+import { OpenReviewButton } from '../SecondReview/OpenReviewButton'
 import { currentSendBlocker, sendBlocker } from '../comments/sendGate'
 import { BUCKET_LABELS, checkMessage, checkName } from './model'
 import { errorText } from './usePullRequest'
@@ -67,7 +68,12 @@ export function Checks({ projectDir, pr, agent, session, onSendToAgent }: Checks
 
   return (
     <div className={styles.section}>
-      <h3 className={styles.heading}>Checks</h3>
+      <div className={styles.row}>
+        <h3 className={styles.heading}>Checks</h3>
+        <span className={styles.refresh}>
+          <OpenReviewButton agentId={agent.id} base={pr.baseRef} />
+        </span>
+      </div>
       {pr.checks.length === 0 && <p className={styles.note}>No checks.</p>}
       <ul className={styles.checks}>
         {pr.checks.map((check) => (

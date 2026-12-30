@@ -18,6 +18,7 @@ describe('bridge README', () => {
     implemented.delete('readImage')
     for (const m of ['gitListBaseBranches', 'getWorktreeSetup', 'setWorktreeSetup']) implemented.delete(m)
     for (const m of ['getPrStatus', 'getPrRepo', 'getPrRange', 'prPush', 'prCreate', 'prMerge', 'getPrCheckLog']) implemented.delete(m)
+    for (const m of ['getReviewScope', 'startReview', 'getReviewResult']) implemented.delete(m)
     for (const m of MCP_METHODS) implemented.delete(m)
     expect([...wired].sort()).toEqual([...implemented].sort())
     // After G2b only the deferred remote-control methods (P11) are stubs.

@@ -21,6 +21,7 @@ use as_core::open_in::{OpenOption, OpenTarget};
 use as_core::overview::{
     AgentDetails, HistoryResponse, OverviewEvent, OverviewSnapshot, WaitLedgerData,
 };
+use as_core::review::{ReviewResult, ReviewScope};
 use as_core::sessions::{ClaudeProfile, ListSessionsOptions, SessionSummary};
 use as_core::skills::{SkillScan, SkillToggle};
 use as_core::terminal_tree::SplitDir;
@@ -276,6 +277,31 @@ pub enum Request {
         run_id: String,
         #[serde(default)]
         options: HeadlessRunLogOptions,
+    },
+
+    // ── Review by a second model (answered aside of the request queue) ──
+    /// What a review of the changes in `dir` would look at; answers `ReviewScope`.
+    GetReviewScope {
+        dir: String,
+        #[serde(default)]
+        base: Option<String>,
+    },
+    /// A read-only headless run of another CLI over those changes; answers `HeadlessRun`. Not a
+    /// flag of `StartHeadlessRun`: an older daemon would ignore it and let the reviewer write.
+    StartReview {
+        dir: String,
+        #[serde(default)]
+        base: Option<String>,
+        provider: ProviderId,
+        model: String,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+        #[serde(default)]
+        instructions: String,
+    },
+    /// The findings of a review run; answers `ReviewResult`.
+    GetReviewResult {
+        run_id: String,
     },
 
     // ── P9: files ───────────────────────────────────────────────────────────
@@ -649,6 +675,8 @@ pub enum Response {
     GitPrRepo(Box<GitPrRepo>),
     GitPrRange(Box<GitPrRange>),
     GitCheckLog(Box<GitCheckLog>),
+    ReviewScope(Box<ReviewScope>),
+    ReviewResult(Box<ReviewResult>),
     FsEntries(Vec<FsEntry>),
     FileContent(FileContent),
     ImageData(ImageData),

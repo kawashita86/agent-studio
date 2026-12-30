@@ -22,6 +22,7 @@ macro_rules! need_git {
 }
 
 mod pr_loop;
+mod review;
 
 /// A runner isolated from the user's git configuration.
 fn isolated() -> GitRunner {

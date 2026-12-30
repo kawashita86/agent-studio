@@ -2378,6 +2378,14 @@ impl AgentManager {
         result
     }
 
+    /// The major version of the OpenCode `program` in `cwd`, asked now; `None` when unknown.
+    /// Blocks while `--version` runs.
+    pub fn opencode_major_of(&self, program: &str, cwd: &std::path::Path) -> Option<u32> {
+        let overrides = self.shared.inner.lock().env_overrides.clone();
+        let env = build_agent_env_from_process(&overrides);
+        super::opencode_version::read_major(std::path::Path::new(program), &env, cwd)
+    }
+
     // ── lifecycle ───────────────────────────────────────────────────────────
 
     /// Create an agent and start its process (up to 10 active at once).

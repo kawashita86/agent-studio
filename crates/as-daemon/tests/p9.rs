@@ -36,6 +36,13 @@ async fn start() -> Harness {
 
 /// A daemon whose data directory is `dir`.
 async fn start_at(dir: tempfile::TempDir) -> Harness {
+    start_with(dir, None).await
+}
+
+async fn start_with(
+    dir: tempfile::TempDir,
+    headless_override: Option<as_core::headless::HeadlessCommandOverride>,
+) -> Harness {
     let paths = Paths::at(dir.path().join("data"));
     let backend = FakePtyBackend::new();
     let home = dir.path().join("home");
@@ -61,7 +68,7 @@ async fn start_at(dir: tempfile::TempDir) -> Harness {
         mcp: false,
         updates: false,
         update_http: None,
-        headless_override: None,
+        headless_override,
         usage_options: as_daemon::UsageOptions {
             sources: Some(Vec::new()),
             profiles: Some(Vec::new()),
@@ -1042,5 +1049,101 @@ async fn git_requests_status_stage_commit_diff_and_branches() {
         panic!("status")
     };
     assert!(!none.is_repo);
+    h.finish(client).await;
+}
+
+/// Scope, run and findings, with a stand-in for the reviewer that prints a Claude result.
+#[tokio::test]
+async fn a_review_runs_and_answers_its_findings() {
+    if which::which("git").is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let answer = dir.path().join("answer.jsonl");
+    write(
+        &answer,
+        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"{\\\"summary\\\":\\\"one\\\",\\\"findings\\\":[{\\\"file\\\":\\\"a.txt\\\",\\\"line\\\":1,\\\"severity\\\":\\\"high\\\",\\\"title\\\":\\\"t\\\",\\\"comment\\\":\\\"c\\\"}]}\"}\n",
+    );
+    let h = start_with(
+        dir,
+        Some(Arc::new(move |_run| {
+            Some(as_core::agents::shell::SpawnSpec {
+                cmd: if cfg!(windows) { "cmd.exe" } else { "cat" }.into(),
+                args: if cfg!(windows) {
+                    vec![
+                        "/c".into(),
+                        "type".into(),
+                        answer.to_string_lossy().into_owned(),
+                    ]
+                } else {
+                    vec![answer.to_string_lossy().into_owned()]
+                },
+            })
+        })),
+    )
+    .await;
+    let client = DaemonClient::connect(&h.paths).await.unwrap();
+    let repo = h.dir.path().join("repo");
+    write(&repo.join("a.txt"), "new\n");
+    let init = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let repo = repo.to_string_lossy().into_owned();
+
+    let Ok(Response::ReviewScope(scope)) = ask(
+        &client,
+        Request::GetReviewScope {
+            dir: repo.clone(),
+            base: None,
+        },
+    )
+    .await
+    else {
+        panic!("scope")
+    };
+    assert_eq!((scope.files, scope.additions), (1, 1));
+
+    let start = |provider| Request::StartReview {
+        dir: repo.clone(),
+        base: None,
+        provider,
+        model: "sonnet".into(),
+        reasoning_effort: None,
+        instructions: String::new(),
+    };
+    // Without a version there is no OpenCode review.
+    let refused = ask(&client, start(ProviderId::Opencode)).await;
+    assert!(refused.unwrap_err().contains("version"));
+    let Ok(Response::HeadlessRun(Some(run))) = ask(&client, start(ProviderId::Claude)).await else {
+        panic!("run")
+    };
+    assert!(run.prompt.starts_with("Review of the changes since"));
+
+    let mut found = None;
+    for _ in 0..200 {
+        let Ok(Response::ReviewResult(result)) = ask(
+            &client,
+            Request::GetReviewResult {
+                run_id: run.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("result")
+        };
+        if result.run.status != as_core::headless::HeadlessRunStatus::Running {
+            found = Some(result);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let result = found.expect("the review ends");
+    assert_eq!(result.error, None);
+    assert_eq!(result.report.unwrap().findings[0].file, "a.txt");
+    assert!(!result.outdated);
     h.finish(client).await;
 }

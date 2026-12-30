@@ -54,6 +54,9 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
 - **Review comments**: in the Git panel's changes, point at a line and press `+` (drag for a range), or use *Add comment* with a
   line number from the keyboard. *Send* types all comments to the agent as one message; it is disabled while the agent is stopped or
   waits for an answer. Drafts stay in memory until sent or discarded; they are lost when the app closes.
+- **Review with another model**: ask another CLI (say Codex for a Claude agent) to review everything the agent changed
+  (Changes tab, or next to a pull request's checks). The reviewer can read the project and change nothing. Pick the findings to
+  send back to the agent; you see the message before it goes. The changes are sent to the vendor of the chosen CLI.
 - **Command palette**, rebindable keys (`gui-keybindings.json`), themes, settings screen, diagnostics export, update check, import from Hydra.
 
 ## Claude plan limits

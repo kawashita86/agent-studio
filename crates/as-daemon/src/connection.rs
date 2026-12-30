@@ -1,5 +1,5 @@
 //! One task per connected client: read requests, answer them in order, push events. The pull
-//! request calls are the exception (see [`answered_aside`]).
+//! request and review calls are the exception (see [`answered_aside`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,7 +82,7 @@ where
     tracing::debug!(client, "client disconnected");
 }
 
-/// Calls that wait on GitHub and are repeated on a timer: in the queue they would hold back the
+/// Calls that wait on GitHub or on a big diff: in the queue they would hold back the
 /// keys typed into the agents. Each answer carries its request id, so order does not matter.
 fn answered_aside(req: &Request) -> bool {
     matches!(
@@ -94,6 +94,9 @@ fn answered_aside(req: &Request) -> bool {
             | Request::GitPrCreate { .. }
             | Request::GitPrMerge { .. }
             | Request::GitPrCheckLog { .. }
+            | Request::GetReviewScope { .. }
+            | Request::StartReview { .. }
+            | Request::GetReviewResult { .. }
     )
 }
 

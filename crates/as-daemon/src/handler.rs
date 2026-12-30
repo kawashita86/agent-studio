@@ -17,6 +17,7 @@ use crate::services::Daemon;
 
 mod mcp_manager;
 mod p9;
+mod review;
 
 type Reply = Result<Response, String>;
 
@@ -409,6 +410,9 @@ async fn dispatch(
                 daemon.headless.start(payload),
             ))))
         }
+        req @ (Request::GetReviewScope { .. }
+        | Request::StartReview { .. }
+        | Request::GetReviewResult { .. }) => review::handle(daemon, req).await,
         Request::ListHeadlessRuns(options) => {
             Ok(Response::HeadlessRuns(daemon.headless.list(&options)))
         }

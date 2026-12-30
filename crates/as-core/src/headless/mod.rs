@@ -17,13 +17,14 @@ use std::time::Duration;
 use chrono::SecondsFormat;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, broadcast};
 
 use crate::agents::env::{EnvOverrides, build_agent_env_from_process, claude_profile_env};
 use crate::agents::manager::ClaudeProfileResolver;
 use crate::agents::providers::get_provider;
-use crate::agents::shell::{ShellConfig, SpawnSpec, wrap_with_shell_current};
+use crate::agents::shell::{Os, ShellConfig, SpawnSpec, wrap_with_shell_current};
+use crate::review::{Invocation, ReviewScope};
 use crate::types::ProviderId;
 
 pub use log::read_log_tail;
@@ -143,6 +144,26 @@ impl HeadlessOrchestrator {
 
     /// Start a run. Must be called inside a tokio runtime.
     pub fn start(&self, payload: StartHeadlessRunPayload) -> HeadlessRun {
+        self.launch(payload, None, None)
+    }
+
+    /// Start a review: the arguments, environment and standard input come from `invocation`
+    /// instead of the usual ones of a run. `payload.prompt` is only the label that is kept.
+    pub fn start_review(
+        &self,
+        payload: StartHeadlessRunPayload,
+        invocation: Invocation,
+        scope: ReviewScope,
+    ) -> HeadlessRun {
+        self.launch(payload, Some(invocation), Some(scope))
+    }
+
+    fn launch(
+        &self,
+        payload: StartHeadlessRunPayload,
+        invocation: Option<Invocation>,
+        review: Option<ReviewScope>,
+    ) -> HeadlessRun {
         let id = loop {
             let id = uuid::Uuid::new_v4().to_string()[..8].to_string();
             if !self.inner.runs.lock().contains_key(&id) {
@@ -162,6 +183,7 @@ impl HeadlessOrchestrator {
             ended_at: None,
             session_id: payload.resume_session_id.clone(),
             error: None,
+            review,
         };
         let _ = std::fs::write(self.log_path(&id), "");
         let cancel = Arc::new(Notify::new());
@@ -175,16 +197,25 @@ impl HeadlessOrchestrator {
         self.persist(&run);
         self.emit_changed(&run);
 
-        let command = self.build_command(&run);
+        let command = self.build_command(&run, invocation.as_ref());
+        let stdin = invocation.map(|i| i.stdin);
         let this = self.clone();
-        tokio::spawn(async move { this.drive(id, command, cancel).await });
+        tokio::spawn(async move { this.drive(id, command, stdin, cancel).await });
         run
     }
 
-    fn build_command(&self, run: &HeadlessRun) -> (SpawnSpec, HashMap<String, String>) {
+    fn build_command(
+        &self,
+        run: &HeadlessRun,
+        invocation: Option<&Invocation>,
+    ) -> (SpawnSpec, HashMap<String, String>) {
         let provider = get_provider(run.provider);
         let overridden = self.inner.command_override.as_ref().and_then(|f| f(run));
         let spec = overridden.unwrap_or_else(|| {
+            let shell = (self.inner.shell_config.lock())();
+            if let Some(invocation) = invocation {
+                return invocation.spawn_spec(provider.command, &shell, Os::current());
+            }
             let raw = SpawnSpec {
                 cmd: (self.inner.provider_path.lock())(run.provider)
                     .unwrap_or_else(|| provider.command.to_string()),
@@ -195,7 +226,6 @@ impl HeadlessOrchestrator {
                     run.reasoning_effort.as_deref(),
                 ),
             };
-            let shell = (self.inner.shell_config.lock())();
             wrap_with_shell_current(&raw, &shell)
         });
         let mut overrides = self.inner.env_overrides.lock().clone();
@@ -209,6 +239,9 @@ impl HeadlessOrchestrator {
         }
         overrides.insert("FORCE_COLOR".into(), Some("0".into()));
         overrides.insert("NO_COLOR".into(), Some("1".into()));
+        if let Some(invocation) = invocation {
+            overrides.extend(invocation.env_overrides());
+        }
         (spec, build_agent_env_from_process(&overrides))
     }
 
@@ -216,13 +249,18 @@ impl HeadlessOrchestrator {
         spec: &SpawnSpec,
         env: &HashMap<String, String>,
         cwd: &str,
+        pipe_stdin: bool,
     ) -> std::io::Result<tokio::process::Child> {
         let launch = |cmd: &str, args: &[String]| {
             let mut c = crate::process::background_tokio_command(cmd);
             c.args(args)
                 .env_clear()
                 .envs(env)
-                .stdin(Stdio::null())
+                .stdin(if pipe_stdin {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             if !cwd.is_empty() {
@@ -248,6 +286,7 @@ impl HeadlessOrchestrator {
         self,
         id: String,
         (spec, env): (SpawnSpec, HashMap<String, String>),
+        stdin: Option<String>,
         cancel: Arc<Notify>,
     ) {
         let cwd = self
@@ -258,7 +297,7 @@ impl HeadlessOrchestrator {
             .map(|m| m.run.project_dir.clone())
             .unwrap_or_default();
         tracing::info!(run = %id, cmd = %spec.cmd, cwd = %cwd, "starting headless run");
-        let mut child = match Self::spawn_child(&spec, &env, &cwd) {
+        let mut child = match Self::spawn_child(&spec, &env, &cwd, stdin.is_some()) {
             Ok(c) => c,
             Err(err) => {
                 self.finalize(&id, HeadlessRunStatus::Errored, Some(err.to_string()));
@@ -266,6 +305,16 @@ impl HeadlessOrchestrator {
             }
         };
         let pid = child.id();
+        // A task of its own: a prompt bigger than the pipe must not stop the output from being
+        // read, and a child that never reads it must not stop a cancel.
+        let writer = stdin.zip(child.stdin.take()).map(|(text, mut pipe)| {
+            tokio::spawn(async move {
+                if let Err(err) = pipe.write_all(text.as_bytes()).await {
+                    tracing::debug!(%err, "the CLI did not read its whole input");
+                }
+                // Dropping the pipe closes the input.
+            })
+        });
         let stderr_tail = Arc::new(Mutex::new(String::new()));
         let mut readers = Vec::new();
         if let Some(out) = child.stdout.take() {
@@ -298,6 +347,9 @@ impl HeadlessOrchestrator {
                 }
             }
         };
+        if let Some(writer) = writer {
+            writer.abort();
+        }
         // The pipes close with the process (a grandchild holding them open would block forever).
         for r in readers {
             let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
@@ -470,6 +522,12 @@ impl HeadlessOrchestrator {
 
     pub fn get(&self, id: &str) -> Option<HeadlessRun> {
         self.inner.runs.lock().get(id).map(|m| m.run.clone())
+    }
+
+    /// The log file of a run.
+    pub fn log_file(&self, id: &str) -> Option<PathBuf> {
+        self.inner.runs.lock().get(id)?;
+        Some(self.log_path(id))
     }
 
     pub fn get_log(&self, id: &str, options: &HeadlessRunLogOptions) -> Option<HeadlessRunLog> {

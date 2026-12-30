@@ -7,6 +7,7 @@ import { LineForm } from './comments/LineForm'
 import { ReviewBar, type ReviewAgent } from './comments/ReviewBar'
 import { diffModel } from './comments/model'
 import { openDraft, recheck } from './comments/store'
+import { OpenReviewButton } from './SecondReview/OpenReviewButton'
 import { useFeatureFlag } from '../../lib/featureFlags'
 import styles from './ChangesTab.module.css'
 
@@ -208,6 +209,8 @@ export function ChangesTab({
           style={hasDiff && !diffFullscreen ? { width: fileListWidth } : undefined}
         >
           {error && <div className={styles.error}>{error}</div>}
+
+          <OpenReviewButton agentId={agent.id} />
 
           {/* File status */}
           {status && (

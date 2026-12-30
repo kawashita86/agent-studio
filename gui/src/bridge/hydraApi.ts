@@ -63,7 +63,8 @@ import type {
 } from './generated'
 import type { McpTestRequest } from './mcpApi'
 
-import type { GitCheckLog, GitMergeMethod, GitPrRange, GitPrRepo, GitPrStatus } from './generated'
+import type { GitCheckLog, GitMergeMethod, GitPrRange, GitPrRepo, GitPrStatus, HeadlessRun as ReviewRun, ReviewResult, ReviewScope } from './generated'
+import type { NewReview } from './headlessApi'
 import type { NewPullRequest } from './gitApi'
 export interface HydraAPI {
   preflight: (provider?: ProviderId) => Promise<PreflightResult>
@@ -122,6 +123,9 @@ export interface HydraAPI {
   cancelHeadlessRun: (runId: string) => Promise<boolean>
   getHeadlessRunLog: (runId: string, options?: HeadlessRunLogOptions) => Promise<HeadlessRunLogPayload | null>
   onHeadlessRunEvent: (callback: (payload: HeadlessRunEventPayload) => void) => () => void
+  getReviewScope: (projectDir: string, base?: string) => Promise<ReviewScope>
+  startReview: (projectDir: string, review: NewReview) => Promise<ReviewRun>
+  getReviewResult: (runId: string) => Promise<ReviewResult>
   logEvent: (payload: ObservabilityLogEventPayload) => void
   exportDiagnostics: () => Promise<ExportDiagnosticsResult>
   getUpdateState: () => Promise<AppUpdateState>
@@ -283,6 +287,9 @@ export function createHydraApi(bridge: Bridge): HydraAPI {
     cancelHeadlessRun: (runId: string) => bridge.call<boolean>('cancelHeadlessRun', runId),
     getHeadlessRunLog: (runId: string, options?: HeadlessRunLogOptions) => bridge.call<HeadlessRunLogPayload | null>('getHeadlessRunLog', runId, options),
     onHeadlessRunEvent: (callback: (payload: HeadlessRunEventPayload) => void) => bridge.subscribe('onHeadlessRunEvent', callback),
+    getReviewScope: (projectDir: string, base?: string) => bridge.call<ReviewScope>('getReviewScope', projectDir, base),
+    startReview: (projectDir: string, review: NewReview) => bridge.call<ReviewRun>('startReview', projectDir, review),
+    getReviewResult: (runId: string) => bridge.call<ReviewResult>('getReviewResult', runId),
     logEvent: (payload: ObservabilityLogEventPayload) => bridge.send('logEvent', payload),
     exportDiagnostics: () => bridge.call<ExportDiagnosticsResult>('exportDiagnostics'),
     getUpdateState: () => bridge.call<AppUpdateState>('getUpdateState'),

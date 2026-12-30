@@ -1,3 +1,4 @@
+import { createReviewMock } from './reviewMock'
 import type { GitPrStatus } from './generated'
 import { PROVIDER_MODELS, type AgentState, type AppConfig, type ProviderId } from '@shared/types'
 import { DEFAULT_KEYBINDINGS } from '@shared/keybindings'
@@ -194,10 +195,9 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     quitBackground: resolveFalse,
 
     // Headless runs
+    ...(createReviewMock() as Record<string, Handler>),
     startHeadlessRun: () => Promise.reject(new Error('Headless runs are not wired yet (G2)')),
     listHeadlessRuns: () => [],
-    getHeadlessRun: () => null,
-    cancelHeadlessRun: resolveFalse,
     getHeadlessRunLog: () => null,
 
     // Observability

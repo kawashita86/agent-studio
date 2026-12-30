@@ -763,3 +763,15 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - An older daemon rejects an unknown request with "malformed request": translate it in the bridge.
 - A fake program written by a test and run at once can fail with "text file busy": keep the script in the repository and
   symlink it (`git/tests/fake_gh.sh`).
+
+## Second-model review (2026-12-30)
+
+- A new behaviour that narrows what a request may do needs a new request: an older daemon ignores an unknown field and
+  would run the reviewer with write access.
+- A login shell runs the user's profile before the CLI, which can set the environment again. Variables that limit a CLI
+  go on the command line through `env` (`review::Invocation::spawn_spec`).
+- OpenCode's rules are "last match wins", agent rules after global ones: a project's `agent.build.permission` would
+  override a global deny, so the deny is set for the `build` agent too. `OPENCODE_PERMISSION` is merged on top: remove it.
+- `VersionCache::major()` answers 1 when it knows nothing. Where a wrong guess matters (2.x without `--standalone` is
+  answered by a shared service that lacks the environment) use `opencode_version::read_major`.
+- A prompt bigger than the pipe buffer: write stdin from its own task and abort it when the child has ended.
