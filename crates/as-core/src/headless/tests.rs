@@ -306,7 +306,9 @@ fn review_of(o: &HeadlessOrchestrator, dir: &str, stdin: String) -> HeadlessRun 
 #[tokio::test]
 async fn a_big_prompt_reaches_the_input_of_the_reviewer() {
     let dir = tempfile::tempdir().unwrap();
-    let o = scripted(dir.path(), "wc -c", "find /c /v \"\"");
+    // The full path: under Git Bash (CI) `find` is the Unix one, which would search the disk.
+    let count = "%SystemRoot%\\System32\\find.exe /c /v \"\"";
+    let o = scripted(dir.path(), "wc -c", count);
     let run = review_of(&o, &dir.path().to_string_lossy(), "x\n".repeat(512 * 1024));
     wait_for_status(&o, &run.id, HeadlessRunStatus::Completed).await;
     let log = o
