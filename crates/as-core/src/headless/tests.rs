@@ -57,7 +57,8 @@ async fn wait_for_status(
     id: &str,
     want: HeadlessRunStatus,
 ) -> HeadlessRun {
-    for _ in 0..200 {
+    // PowerShell can take seconds to start on a busy CI machine.
+    for _ in 0..600 {
         if let Some(run) = o.get(id)
             && run.status == want
             && o.running_count() == 0
@@ -306,16 +307,19 @@ fn review_of(o: &HeadlessOrchestrator, dir: &str, stdin: String) -> HeadlessRun 
 #[tokio::test]
 async fn a_big_prompt_reaches_the_input_of_the_reviewer() {
     let dir = tempfile::tempdir().unwrap();
-    // The full path: under Git Bash (CI) `find` is the Unix one, which would search the disk.
-    let count = "%SystemRoot%\\System32\\find.exe /c /v \"\"";
+    // Counts bytes like `wc -c`: `find /c` does not count lines that end in a bare line feed.
+    let count = concat!(
+        r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command ",
+        r#""$s = [Console]::OpenStandardInput(); $b = New-Object byte[] 65536; $n = 0; "#,
+        r#"while (($r = $s.Read($b, 0, $b.Length)) -gt 0) { $n += $r }; $n""#
+    );
     let o = scripted(dir.path(), "wc -c", count);
     let run = review_of(&o, &dir.path().to_string_lossy(), "x\n".repeat(512 * 1024));
     wait_for_status(&o, &run.id, HeadlessRunStatus::Completed).await;
     let log = o
         .get_log(&run.id, &HeadlessRunLogOptions::default())
         .unwrap();
-    let want = if cfg!(windows) { "524288" } else { "1048576" };
-    assert!(log.content.contains(want), "{}", log.content);
+    assert_eq!(log.content.trim(), "1048576");
 }
 
 #[tokio::test]

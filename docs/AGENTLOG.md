@@ -776,6 +776,7 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
   answered by a shared service that lacks the environment) use `opencode_version::read_major`.
 - A prompt bigger than the pipe buffer: write stdin from its own task and abort it when the child has ended.
 - Windows CI runs the tests from Git Bash: `find` and `sort` in a test's batch file are the Unix ones. Use `%SystemRoot%\System32\...`.
+  `find /c` counts one line for text with bare line feeds: count bytes with PowerShell instead.
 - OpenCode 1.x adds a missing `$schema` to the project's `opencode.json` at every start (2.x does not), so even a read-only review can
   leave that one line changed and be marked outdated.
 
