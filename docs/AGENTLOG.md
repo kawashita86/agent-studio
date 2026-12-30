@@ -728,3 +728,11 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - A gate that waits can outlive a stop request: check for it again before typing.
 - Claude 2.1.357 wraps long permission options and writes `tab to amend - esc to cancel`: do not anchor on the start of the
   footer or on one row per option.
+
+## Fifth Windows test (2026-12-30)
+
+- The terminal's reports (focus, mouse, replies) are not keys. They must not start a stopped agent.
+- A killed CLI leaves its terminal modes on, so the terminal keeps sending reports. Switch them off when a process ends.
+- Never press Enter for text that was not seen. A queued Enter answers the next question the CLI asks.
+- A slow Claude asks about trust after it looks ready by time. Wait for its input box before typing.
+- After a permission question is answered, a slow CLI needs a moment before it takes text.

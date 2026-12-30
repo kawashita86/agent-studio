@@ -392,13 +392,18 @@ with the configured headers), and runs `claude mcp list` per Claude profile. It 
 * **Sandbox setup** (Codex on Windows) needs no answer. Its clock keeps drawing, so the screen is replayed once a second and the
   setup is over when its text is gone (limit 15 minutes).
 * **Ready**: once the CLI set its own window title (`TitleGate`; the program path that ConPTY sets does not count), plus 1.5 s, or
-  for Claude and Codex a fifth of the start time (at most 10 s). Without a title, Claude is ready when the replayed screen, 20 s
+  for Claude and Codex a fifth of the start time (at most 10 s). Claude must also show its input box (a `>` row under a rule
+  or a box edge); if none is recognised 20 s later, the app goes on. Without a title, Claude is ready when the replayed screen, 20 s
   after something was drawn, shows no question. Codex never is: its screen looks ready long before it asks about the sandbox.
   After 60 s without a title it "needs you", and an Enter in the terminal then says that it is ready (titles switched off).
 * **OpenCode's model**: its first input waits until the model line shows the chosen model (20 s at most when the name is unclear).
   While it shows its own hosted service instead, nothing is sent and the agent "needs you"; Enter in the terminal overrules.
-* **Typing** (`Shared::submit`, all messages and `/rename`): look at the screen, type, wait until the text shows (5 s at most), look
-  again, press Enter. A question in between holds the Enter; the text is typed again if it went away with it. Afterwards the text
+* **Typing** (`Shared::submit`, all messages and `/rename`): look at the screen, type, wait until the text shows, look again,
+  press Enter. **Enter is never pressed for a text that was not seen** (`submit::Expected`: it shows once more than before, or
+  is new in the input box). The wait has no limit. After 30 s the agent "needs you" ("Press Enter in the terminal if your
+  message is still there"); if the user presses Enter in the terminal meanwhile, the app presses none. Following messages
+  wait their turn. A question in between holds the Enter; the text is typed again if it has not shown 5 s after
+  the answer. Afterwards the text
   must have left the input box (`submit::text_in_input`); while it stays, Enter is pressed again (5 times at most), never at a
   question or permission dialog. Claude gets no second Enter otherwise.
 * The input after `/rename` keeps 1.5 s distance from it. The gate closes for good after the last startup Enter.
@@ -410,8 +415,14 @@ with the configured headers), and runs `claude mcp list` per Claude profile. It 
   * While `/rename` is typed, the user's keys are held and written after it, at the latest after 10 s, or at once when a
     question comes up. Terminal replies are never held. Keys released early are never followed by a further Enter.
 * **Permission questions**: Enter answers them, so messages, first prompts and `/rename` wait, in order and without a limit, until
-  the user has answered (`Shared::asks`: Claude by its screen, Codex by its title, OpenCode by its status file).
+  the user has answered (`Shared::asks`: Claude by its screen, Codex by its title, OpenCode by its status file). After the
+  answer the app waits 1.5 s more: a slow CLI is still busy with it.
 * Nothing is typed once the agent was asked to stop.
+* **A stopped agent stays stopped**: what the terminal sends by itself (focus, mouse and device replies) starts no process
+  and is dropped. A real key starts it. When a process ends, the daemon adds a sequence to its output that switches off mouse,
+  focus and paste reports and shows the cursor. The alternate screen stays.
+* **Session id before a new process**: a restart, or input to a stopped agent, asks the session locator once when no id is
+  known yet, so that the new process resumes the conversation.
 
 **Windows Installer**: an app opened by the MSI inherits the Redirection Trust policy, and so do the daemon and agents: junctions made
 by a normal user fail with error 448. `as_gui::redirection_trust` reopens the app once through Explorer (marker file in the data

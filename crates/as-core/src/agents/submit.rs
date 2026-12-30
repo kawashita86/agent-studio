@@ -114,10 +114,18 @@ fn squash(text: &str) -> String {
         .collect()
 }
 
-/// What shows that `text` arrived: the end of its last non-empty line. `None` without any letter
-/// or digit there.
+/// Everything but the whitespace, for a text without letters or digits.
+fn dense(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// What shows that `text` arrived: the end of its last non-empty line. `None` when it is all
+/// whitespace.
 pub fn echo_needle(text: &str) -> Option<String> {
-    let line = squash(text.lines().rfind(|l| !l.trim().is_empty())?);
+    let last = text.lines().rfind(|l| !l.trim().is_empty())?;
+    let line = Some(squash(last))
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| dense(last));
     let skip = line.chars().count().saturating_sub(NEEDLE_CHARS);
     Some(line.chars().skip(skip).collect()).filter(|n: &String| !n.is_empty())
 }
@@ -125,6 +133,9 @@ pub fn echo_needle(text: &str) -> Option<String> {
 /// How often `screen` shows the typed text: the needle, or the placeholder a CLI draws for a
 /// paste. An echo is a count higher than before the typing.
 pub fn echo_count(screen: &str, needle: &str) -> usize {
+    if !needle.chars().any(char::is_alphanumeric) {
+        return dense(screen).matches(needle).count();
+    }
     let screen = squash(screen);
     let numbered = screen
         .match_indices("pasted")
@@ -134,6 +145,73 @@ pub fn echo_count(screen: &str, needle: &str) -> usize {
         + screen.matches("pastedtext").count()
         + screen.matches("pastedcontent").count()
         + numbered
+}
+
+/// How to tell that a text about to be typed has arrived.
+pub struct Expected<'a> {
+    provider: ProviderId,
+    text: &'a str,
+    needle: String,
+    count: usize,
+    in_box: bool,
+}
+
+impl<'a> Expected<'a> {
+    /// `screen`: before the typing. `None` when nothing of `text` can show.
+    pub fn new(screen: &str, provider: ProviderId, text: &'a str) -> Option<Self> {
+        let needle = echo_needle(text)?;
+        Some(Self {
+            provider,
+            text,
+            count: echo_count(screen, &needle),
+            in_box: stands_in_input(screen, provider, text, &needle),
+            needle,
+        })
+    }
+
+    /// Shown once more than before, or new in the input box (an older copy may scroll away).
+    pub fn shows(&self, screen: &str) -> bool {
+        echo_count(screen, &self.needle) > self.count
+            || (!self.in_box && stands_in_input(screen, self.provider, self.text, &self.needle))
+    }
+}
+
+/// [`text_in_input`], and also a text too short for it that is all the box holds: enough to say
+/// that it arrived, not to press Enter again.
+fn stands_in_input(screen: &str, provider: ProviderId, text: &str, needle: &str) -> bool {
+    if text_in_input(screen, provider, text) {
+        return true;
+    }
+    let rows: Vec<&str> = screen.lines().collect();
+    match provider {
+        ProviderId::Claude | ProviderId::Codex => rows
+            .iter()
+            .rev()
+            .find_map(|row| after_marker(row))
+            .is_some_and(|content| {
+                let content = content.trim_end_matches(['\u{2502}', '\u{2503}', '|', ' ']);
+                dense(content).to_lowercase() == dense(text).to_lowercase()
+            }),
+        ProviderId::Opencode => in_opencode_box(&rows, needle),
+    }
+}
+
+/// Is Claude's input box on the screen: its `>` under a rule or the edge of a box, and no option
+/// of a question (`> 1. Yes`)?
+pub fn shows_claude_input_box(screen: &str) -> bool {
+    let rule = |row: &str| {
+        row.trim_start().starts_with([
+            '\u{2500}', '\u{2501}', '\u{256d}', '\u{250c}', '\u{250f}', '\u{2554}', '\u{2550}',
+        ])
+    };
+    let numbered = |content: &str| {
+        let content = content.trim_start();
+        let rest = content.trim_start_matches(|c: char| c.is_ascii_digit());
+        rest.len() < content.len() && rest.starts_with('.')
+    };
+    let rows: Vec<&str> = screen.lines().collect();
+    rows.windows(2)
+        .any(|w| rule(w[0]) && after_marker(w[1]).is_some_and(|c| !numbered(c)))
 }
 
 /// Least letters and digits by which a text is recognised in the input box.
@@ -288,9 +366,55 @@ mod tests {
             echo_needle("caf\u{e9} \u{c9}T\u{c9}").as_deref(),
             Some("caf\u{e9}\u{e9}t\u{e9}")
         );
-        for nothing in ["", "  \n ", "?!", "text\n---"] {
+        for nothing in ["", "  \n "] {
             assert_eq!(echo_needle(nothing), None, "{nothing:?}");
         }
+        assert_eq!(echo_needle("?!").as_deref(), Some("?!"));
+        assert_eq!(echo_needle("text\n- - -").as_deref(), Some("---"));
+        assert_eq!(echo_count("> ? !\n?!", "?!"), 2);
+    }
+
+    #[test]
+    fn a_typed_text_is_seen_by_its_echo_or_new_in_the_box() {
+        use ProviderId::Claude;
+        let empty = screen(">", "");
+        for text in ["do it", "y", "?", "\u{1f44d}"] {
+            let expected = Expected::new(&empty, Claude, text).unwrap();
+            assert!(!expected.shows(&empty), "{text:?}");
+            assert!(expected.shows(&screen(">", text)), "{text:?}");
+        }
+        // A hint with the same letters goes away as the text comes.
+        let hint = "\u{2500}\u{2500}\n> \n ? for shortcuts";
+        let expected = Expected::new(hint, Claude, "s").unwrap();
+        assert!(expected.shows("\u{2500}\u{2500}\n> s\n"));
+        // The older copy scrolls away as the new one arrives.
+        let expected = Expected::new("> do it\n> ", Claude, "do it").unwrap();
+        assert!(expected.shows("> do it"));
+        assert!(Expected::new(&empty, Claude, " \n").is_none());
+    }
+
+    #[test]
+    fn knows_claudes_input_box() {
+        use crate::overview::permission_prompt::render_rows;
+        for shown in [
+            "\u{2500}\u{2500}\u{2500}\n\u{276f} \n\u{2500}\u{2500}\u{2500}",
+            "\u{2500}\u{2500} my-agent \u{2500}\u{2500}\n> Try \"x\"",
+            "\u{256d}\u{2500}\u{2500}\u{256e}\n\u{2502} > \u{2502}",
+        ] {
+            assert!(shows_claude_input_box(shown), "{shown:?}");
+        }
+        for other in [
+            "Welcome\n > Try",
+            "\u{2500}\u{2500}\u{2500}\n \u{276f} 1. Yes, I trust this folder",
+            "\u{2500}\u{2500}\u{2500}\n\n\u{276f} ",
+            "\u{2500}\u{2500}\u{2500}\n Do you trust this folder?",
+        ] {
+            assert!(!shows_claude_input_box(other), "{other:?}");
+        }
+        let real =
+            include_bytes!("../overview/permission_prompt/fixtures/claude-2.1.326-idle-prompt.bin");
+        let rows = render_rows(real, 120, 40).join("\n");
+        assert!(shows_claude_input_box(&rows), "{rows}");
     }
 
     #[test]

@@ -13,8 +13,12 @@ fn recognises_codexs_folder_question() {
     }
 }
 
+/// Without the wait for Claude's input box, which has tests of its own.
 fn opts() -> StartupOptions {
-    StartupOptions::default()
+    StartupOptions {
+        box_timeout: Duration::ZERO,
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -586,4 +590,37 @@ fn a_prompt_never_goes_to_a_hosted_model_instead_of_the_chosen_one() {
     assert!(!ok(Unclear, "mock/m2", 20_999) && ok(Unclear, "mock/m2", 21_000));
     assert!(!ok(Hosted, "mock/m2", 10_000_000));
     assert!(!ok(Hosted, "", 5_999) && ok(Hosted, "", 6_000));
+}
+
+const INPUT_BOX: &str = "Welcome\n\u{2500}\u{2500}\u{2500}\n\u{276f} \n\u{2500}\u{2500}\u{2500}";
+
+#[test]
+fn claude_is_ready_once_its_input_box_shows() {
+    let options = StartupOptions::default();
+    let mut g = TrustGate::new(0);
+    g.expect_startup();
+    g.on_output(MAIN_UI.as_bytes(), 1_000);
+    assert_eq!(g.poll(20_000, &options), GateState::Wait, "no box seen");
+    assert!(!g.screen_check_due(2_499, &options));
+    assert!(g.screen_check_due(2_500, &options), "look for the box");
+    assert!(!g.screen_check_due(2_600, &options), "not more often");
+    g.on_screen(INPUT_BOX, 3_500, &options);
+    assert_eq!(g.poll(3_500, &options), GateState::Proceed);
+    assert!(!g.screen_check_due(9_000, &options));
+    // A question takes the box away.
+    g.on_output(PROMPT.as_bytes(), 4_000);
+    g.on_user_input(b"\r", 5_000);
+    g.on_output(MAIN_UI.as_bytes(), 6_000);
+    assert_eq!(g.poll(8_000, &options), GateState::Wait);
+    g.on_screen(INPUT_BOX, 8_000, &options);
+    assert_eq!(g.poll(8_000, &options), GateState::Proceed);
+}
+
+#[test]
+fn an_unknown_layout_only_costs_time() {
+    let options = StartupOptions::default();
+    let mut g = TrustGate::new(0);
+    g.on_output(MAIN_UI.as_bytes(), 1_000);
+    assert_eq!(g.poll(22_499, &options), GateState::Wait);
+    assert_eq!(g.poll(22_500, &options), GateState::Proceed);
 }

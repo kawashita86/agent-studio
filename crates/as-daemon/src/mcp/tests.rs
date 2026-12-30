@@ -12,14 +12,13 @@ use super::tools::*;
 use super::*;
 
 fn fake_manager() -> (AgentManager, FakePtyBackend) {
-    let backend = FakePtyBackend::new();
+    let backend = FakePtyBackend::echoing();
     let manager = AgentManager::with_options(ManagerOptions {
         backend: Arc::new(backend.clone()),
-        // A prompt waits behind the new agent's `/rename`; the fake CLI echoes nothing.
+        // A prompt waits behind the new agent's `/rename`; the fake CLI has no input box.
         startup: StartupOptions {
             title_settle: Duration::from_millis(10),
-            echo_timeout: Duration::from_millis(50),
-            late_echo: Duration::ZERO,
+            box_timeout: Duration::ZERO,
             rename_gap: Duration::from_millis(50),
             ..Default::default()
         },

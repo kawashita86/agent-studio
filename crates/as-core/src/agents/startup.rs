@@ -18,7 +18,8 @@
 //!
 //! **Ready.** Claude and Codex set their own window title once their main window is up; the writes
 //! go out a moment after it (longer after a slow start: a fifth of the time it took, at most
-//! [`MAX_TITLE_SETTLE`]). Without a title time alone is never enough: for Claude,
+//! [`MAX_TITLE_SETTLE`]), for Claude once its input box shows too, or
+//! [`StartupOptions::box_timeout`] later. Without a title time alone is never enough: for Claude,
 //! [`StartupOptions::title_timeout`] after something visible was drawn, the replayed screen must
 //! also show no dialog or progress. With nothing visible it is never ready. OpenCode only has the
 //! [`TitleGate`] rules.
@@ -46,6 +47,7 @@ use super::manager::CLAUDE_RENAME_DELAY;
 use super::model_detect::strip_ansi;
 use super::reported::ReportedStatus;
 use super::reported::osc::TitleParser;
+use super::submit::shows_claude_input_box;
 use crate::overview::{OverviewStatus, WaitingReason};
 
 /// The questions an Enter would answer for the user.
@@ -166,10 +168,14 @@ pub struct StartupOptions {
     pub untitled_timeout: Duration,
     /// OpenCode: without a title or anything visible (first-run installs), wait at most this long.
     pub blank_timeout: Duration,
-    /// Press Enter after this long even when the typed text was not seen on the screen.
-    pub echo_timeout: Duration,
-    /// After an Enter that went out before its text showed: watch this long for the text.
-    pub late_echo: Duration,
+    /// When the typed text has not shown this long, the user is asked. Enter is never pressed
+    /// for it before it shows.
+    pub echo_notice: Duration,
+    /// After a question that came up before the Enter: type the text again when it has not shown
+    /// this long.
+    pub retype_after: Duration,
+    /// Claude: how long a CLI that is otherwise ready is given to show its input box.
+    pub box_timeout: Duration,
     /// Least time between writing `/rename` and the next input.
     pub rename_gap: Duration,
     /// Press Enter again when the text is still in the input box this long after it.
@@ -193,8 +199,9 @@ impl Default for StartupOptions {
             untitled_notice: Duration::from_secs(60),
             untitled_timeout: Duration::from_secs(900),
             blank_timeout: Duration::from_secs(120),
-            echo_timeout: Duration::from_secs(5),
-            late_echo: Duration::from_secs(15),
+            echo_notice: Duration::from_secs(30),
+            retype_after: Duration::from_secs(5),
+            box_timeout: Duration::from_secs(20),
             rename_gap: CLAUDE_RENAME_DELAY,
             enter_check: Duration::from_secs(5),
             claude_recheck: Duration::from_millis(700),
@@ -364,6 +371,8 @@ pub struct TrustGate {
     loading: bool,
     /// The last replayed screen showed nothing that holds.
     screen_clear: bool,
+    /// Claude: its input box was on a replayed screen since the last dialog.
+    boxed: bool,
     /// Codex: no title for [`StartupOptions::untitled_notice`].
     slow: bool,
     /// When the user said, with Enter, that such a Codex is ready.
@@ -391,6 +400,7 @@ impl TrustGate {
             codex: false,
             loading: false,
             screen_clear: false,
+            boxed: false,
             slow: false,
             user_ready: None,
             ignored: 0,
@@ -474,7 +484,8 @@ impl TrustGate {
     }
 
     /// Is it time to replay the screen for [`Self::on_screen`]? While a progress screen or
-    /// Codex's loading header holds, and for a CLI that has shown no title in time.
+    /// Codex's loading header holds, for a CLI that has shown no title in time, and for a Claude
+    /// that is ready but for its input box.
     pub fn screen_check_due(&mut self, now_ms: u64, options: &StartupOptions) -> bool {
         if self.closed {
             return false;
@@ -490,7 +501,13 @@ impl TrustGate {
                 };
                 elapsed(now_ms, at) >= limit
             });
-        let due = (progress || self.loading || untitled)
+        let unboxed = !self.codex
+            && !self.boxed
+            && !self.holding()
+            && self
+                .ready_but_for_box(options)
+                .is_some_and(|at| now_ms >= at && elapsed(now_ms, at) < options.box_timeout);
+        let due = (progress || self.loading || untitled || unboxed)
             && self
                 .checked_ms
                 .is_none_or(|at| elapsed(now_ms, at) >= options.progress_check);
@@ -535,6 +552,8 @@ impl TrustGate {
         }
         self.loading = self.codex && !self.ignore_loading && loading_header(screen);
         self.screen_clear = !self.blocked();
+        self.boxed =
+            !self.holding() && (self.boxed || (!self.codex && shows_claude_input_box(screen)));
         if self.holding() {
             self.user_ready = None;
         }
@@ -573,6 +592,7 @@ impl TrustGate {
             self.active_ms = now_ms;
             self.cleared_at = None;
             self.screen_clear = false;
+            self.boxed = false;
             self.slow = false;
             self.user_ready = None;
             self.tail.clear();
@@ -632,6 +652,25 @@ impl TrustGate {
         }
     }
 
+    /// Claude and a Codex with a title: since when all but Claude's input box says ready.
+    fn ready_but_for_box(&self, options: &StartupOptions) -> Option<u64> {
+        let millis = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        let at = match self.title.seen_at {
+            Some(at) => {
+                let slow_start = (elapsed(at, self.started_ms) / 5).min(MAX_TITLE_SETTLE);
+                at.saturating_add(millis(options.title_settle.max(slow_start)))
+            }
+            None if self.codex || !self.screen_clear => return None,
+            None => self
+                .untitled_since()?
+                .saturating_add(millis(options.title_timeout)),
+        };
+        let settled = self
+            .cleared_at
+            .map_or(0, |at| at.saturating_add(millis(options.trust_settle)));
+        Some(at.max(settled))
+    }
+
     fn ready(&self, now_ms: u64, options: &StartupOptions) -> bool {
         let settling = self
             .cleared_at
@@ -639,24 +678,16 @@ impl TrustGate {
         if settling || self.loading {
             return false;
         }
-        match self.title.seen_at {
-            Some(at) => {
-                let slow_start = (elapsed(at, self.started_ms) / 5).min(MAX_TITLE_SETTLE);
-                elapsed(now_ms, at) >= options.title_settle.max(slow_start)
-            }
-            None if self.codex => {
-                self.screen_clear
-                    && self
-                        .user_ready
-                        .is_some_and(|at| elapsed(now_ms, at) >= options.trust_settle)
-            }
-            None => {
-                self.screen_clear
-                    && self
-                        .untitled_since()
-                        .is_some_and(|at| elapsed(now_ms, at) >= options.title_timeout)
-            }
+        if self.codex && self.title.seen_at.is_none() {
+            return self.screen_clear
+                && self
+                    .user_ready
+                    .is_some_and(|at| elapsed(now_ms, at) >= options.trust_settle);
         }
+        self.ready_but_for_box(options).is_some_and(|at| {
+            // An unknown layout only costs time: the Enter still waits for the text.
+            now_ms >= at && (self.codex || self.boxed || elapsed(now_ms, at) >= options.box_timeout)
+        })
     }
 
     pub fn poll(&self, now_ms: u64, options: &StartupOptions) -> GateState {
