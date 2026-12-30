@@ -7,6 +7,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import type { TerminalOutput } from '../../lib/terminalOutput'
+import { isTerminalReply } from '../../lib/terminalReplies'
 import { useTerminalConfig } from '../../hooks/useTerminalConfig'
 import { installMiddleClickPasteGuard } from './middleClickPasteGuard'
 import { installImeInputGuard, type ImeInputGuard } from './imeInputGuard'
@@ -82,6 +83,9 @@ export function TerminalPane({
   const writtenRef = useRef<{ output: TerminalOutput; epoch: number; position: number } | null>(null)
   const outputRef = useRef(output)
   const writeInFlightRef = useRef(false)
+  // Whether the current xterm sends input, and whether what it is parsing now was answered before (drop its replies).
+  const canAnswerRef = useRef(false)
+  const mutedRef = useRef(false)
   // False until the new xterm has been fitted once. The saved output is only replayed at the real size: written into xterm's
   // default 80x24 it wraps, the fit then reflows it into garbage, and the agent never redraws because its PTY size did not
   // change (no SIGWINCH). That is the "terminal looks resized" bug after Overview -> Chat (WebKit lost the race more often).
@@ -108,12 +112,25 @@ export function TerminalPane({
       return
     }
 
+    // The part whose queries were answered is written on its own, with replies dropped; the rest follows from the callback.
+    let text = read.text
+    const answered = canAnswerRef.current ? source.answeredTo - (read.position - text.length) : 0
+    if (answered > 0) {
+      text = text.slice(0, answered)
+      seen.position -= read.text.length - text.length
+    } else if (canAnswerRef.current) {
+      source.claimAnswers(read.position)
+    }
+
+    // Set before `write`: xterm may parse (and call back) right inside it.
+    mutedRef.current = answered > 0
     writeInFlightRef.current = true
-    terminal.write(read.text, () => {
+    terminal.write(text, () => {
       // A disposed xterm's callback says nothing about the one that replaced it.
       if (terminalRef.current !== terminal) return
       writtenRef.current = seen
       writeInFlightRef.current = false
+      mutedRef.current = false
 
       // After xterm finishes writing, re-check scroll position.
       // New output may have pushed past viewport if user scrolled up.
@@ -186,6 +203,8 @@ export function TerminalPane({
     writtenRef.current = null
     writeInFlightRef.current = false
     outputReadyRef.current = false
+    canAnswerRef.current = Boolean(onDataRef.current)
+    mutedRef.current = false
 
     // `force` = pane just (re)mounted / became visible: tell the PTY our size even if it equals our last one, because another pane
     // (grid tile vs chat) may have resized the shared PTY in between.
@@ -259,6 +278,8 @@ export function TerminalPane({
 
     if (onDataRef.current) {
       terminal.onData((data) => {
+        // Keys typed during a replay still go through; only xterm's own answers are dropped.
+        if (mutedRef.current && isTerminalReply(data)) return
         onDataRef.current?.(data)
       })
     }

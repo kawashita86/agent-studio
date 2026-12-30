@@ -22,6 +22,16 @@ function bufferToText(chunks: string[]): string {
 
 const OUTPUT_FLUSH_INTERVAL_MS = 16
 
+/**
+ * A program started this recently may still be waiting for an answer to its first queries (Codex asks for the cursor
+ * position), so whoever shows its output first answers them. Older ones have had theirs, or gave up.
+ */
+const FRESH_AGENT_MS = 15_000
+
+function isOldProcess(state: AgentState): boolean {
+  return !(state.startedAt && Date.now() - Date.parse(state.startedAt) < FRESH_AGENT_MS)
+}
+
 export function useAgents(initialSelectedAgentId: string | null = null) {
   const [agents, setAgents] = useState<Map<string, AgentData>>(new Map())
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(initialSelectedAgentId)
@@ -50,11 +60,12 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
   }, [outputFor])
 
   // Merge the daemon's buffer with the live text; unrelated texts keep the live one.
-  const mergeSnapshot = useCallback((agentId: string, snapshot: string) => {
+  const mergeSnapshot = useCallback((agentId: string, snapshot: string, answered = false) => {
     drainPending(agentId)
     const output = outputFor(agentId)
     const joined = joinOutput(output.text(), snapshot)
-    if (joined !== null) output.extendOrReplace(joined)
+    if (joined !== null) output.extendOrReplace(joined, answered)
+    else if (answered) output.markAnswered()
   }, [drainPending, outputFor])
 
   const dropOutput = useCallback((agentId: string) => {
@@ -171,7 +182,8 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
       // Fetch output buffers in parallel for all agents (reconnection support)
       const bufferPromises = agentList.map(async (state) => {
         // Merged as soon as it arrives: what is streamed afterwards is then appended behind it.
-        mergeSnapshot(state.id, await readAgentBufferText(state.id))
+        const old = isOldProcess(state)
+        mergeSnapshot(state.id, await readAgentBufferText(state.id), old)
         return state
       })
 
@@ -209,7 +221,12 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
           if (cancelled) return
           const ids = new Set(list.map((a) => a.id))
           const fresh = list.filter((a) => !agentsRef.current.has(a.id))
-          await Promise.all(fresh.map(async (a) => mergeSnapshot(a.id, await readAgentBufferText(a.id))))
+          await Promise.all(
+            fresh.map(async (a) => {
+              const old = isOldProcess(a)
+              mergeSnapshot(a.id, await readAgentBufferText(a.id), old)
+            })
+          )
           if (cancelled) return
           for (const id of agentsRef.current.keys()) {
             if (!ids.has(id)) dropOutput(id)

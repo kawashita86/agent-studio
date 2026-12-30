@@ -85,6 +85,43 @@ describe('TerminalOutput', () => {
     expect(listener).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps what was claimed across a replace, and forgets it on clear', () => {
+    const output = new TerminalOutput()
+    output.append('one')
+    output.replace('two')
+    expect(output.answeredTo).toBe(0)
+
+    output.claimAnswers(3)
+    output.append(' more')
+    output.claimAnswers(1)
+    expect(output.answeredTo).toBe(3)
+    output.replace('something else')
+    expect(output.answeredTo).toBe(output.end)
+    output.clear()
+    output.append('new')
+    expect(output.answeredTo).toBe(0)
+  })
+
+  it('marks loaded text answered before the listeners read it', () => {
+    const output = new TerminalOutput()
+    const seen: number[] = []
+    output.subscribe(() => seen.push(output.answeredTo))
+    output.extendOrReplace('old', true)
+    output.extendOrReplace('unrelated', true)
+    expect(seen).toEqual([3, 9])
+    output.extendOrReplace('unrelated and live')
+    expect(output.answeredTo).toBe(9)
+  })
+
+  it('stays answered up to the same place when trimmed', () => {
+    const output = new TerminalOutput(40, 10)
+    output.append('a'.repeat(30))
+    output.markAnswered()
+    output.append('b'.repeat(30))
+    expect(output.answeredTo).toBe(30)
+    expect(output.end).toBe(60)
+  })
+
   it('extends without a new epoch', () => {
     const output = new TerminalOutput()
     output.append('one')

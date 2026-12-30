@@ -1,6 +1,7 @@
-//! OpenCode's own status: the plugin `opencode.js` (written into the data folder) is added to the
-//! agent through `OPENCODE_CONFIG_CONTENT` and writes `<data dir>/opencode-status/<agent>.json`.
-//! Measured with OpenCode 1.19.6; a version with another plugin API never writes, and then the
+//! OpenCode's own status: a plugin (written into the data folder) is added to the agent through
+//! `OPENCODE_CONFIG_CONTENT` and writes `<data dir>/opencode-status/<agent>.json`. `opencode.js`
+//! is for 1.x (measured with 1.19.6), the folder made from `opencode2.js` for 2.x (2.6.7), which
+//! also gets its model this way. A version with another plugin API never writes, and then the
 //! output-silence rule applies.
 
 use std::collections::HashMap;
@@ -11,11 +12,17 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{LiveReport, ReportedStatus};
+use crate::agents::providers::get_provider;
 use crate::overview::waiting_text::one_line;
 use crate::overview::{OverviewStatus, UsageLimit, WaitingReason};
+use crate::types::ProviderId;
 
 const PLUGIN: &str = include_str!("opencode.js");
 const PLUGIN_FILE: &str = "agent-studio.js";
+const PLUGIN_V2: &str = include_str!("opencode2.js");
+/// OpenCode 2.x loads a plugin only from a folder.
+const PLUGIN_V2_DIR: &str = "agent-studio-v2";
+const PLUGIN_V2_PACKAGE: &str = r#"{"name":"agent-studio-status","version":"1.0.0","type":"module","main":"./index.js","exports":{"./server":"./index.js",".":"./index.js"}}"#;
 const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 const FILE_ENV: &str = "AGENT_STUDIO_OPENCODE_STATUS_FILE";
 const TOKEN_ENV: &str = "AGENT_STUDIO_OPENCODE_STATUS_TOKEN";
@@ -41,6 +48,8 @@ pub struct Report {
     pub live: LiveReport,
     /// Turns finished since the process started.
     pub turns: u64,
+    /// The session the user talks in (1.x only: 2.x is given its id by the catalog search).
+    pub session: Option<String>,
 }
 
 impl OpencodeStatus {
@@ -48,17 +57,36 @@ impl OpencodeStatus {
         Self { dir }
     }
 
-    /// Write the plugin (at daemon start).
+    /// Write the plugins (at daemon start).
     pub fn install(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        std::fs::write(self.dir.join(PLUGIN_FILE), PLUGIN)
+        let v2 = self.dir.join(PLUGIN_V2_DIR);
+        std::fs::create_dir_all(&v2)?;
+        std::fs::write(self.dir.join(PLUGIN_FILE), PLUGIN)?;
+        std::fs::write(v2.join("package.json"), PLUGIN_V2_PACKAGE)?;
+        std::fs::write(v2.join("index.js"), PLUGIN_V2)
     }
 
-    /// Add the plugin to the environment of a new agent. `None` (environment untouched) when the
-    /// user's own `OPENCODE_CONFIG_CONTENT` cannot be merged.
-    pub fn prepare(&self, agent_id: &str, env: &mut HashMap<String, String>) -> Option<StatusFile> {
-        let url = url::Url::from_file_path(self.dir.join(PLUGIN_FILE)).ok()?;
-        let content = merge_config(env.get(CONFIG_ENV).map(String::as_str), url.as_str())?;
+    /// Add the plugin for this major version (and for 2.x the model) to the environment of a new
+    /// agent. `None` (environment untouched) when the user's own `OPENCODE_CONFIG_CONTENT` cannot
+    /// be merged.
+    pub fn prepare(
+        &self,
+        agent_id: &str,
+        env: &mut HashMap<String, String>,
+        major: u32,
+        model: &str,
+    ) -> Option<StatusFile> {
+        let (plugin, model) = if major >= 2 {
+            (PLUGIN_V2_DIR, Some(model))
+        } else {
+            (PLUGIN_FILE, None)
+        };
+        let url = url::Url::from_file_path(self.dir.join(plugin)).ok()?;
+        let content = merge_config(
+            env.get(CONFIG_ENV).map(String::as_str),
+            Some(url.as_str()),
+            model,
+        )?;
         let name: String = agent_id
             .chars()
             .map(|c| {
@@ -82,20 +110,41 @@ impl OpencodeStatus {
     }
 }
 
-/// `existing` with `plugin` added to its `plugin` array; `None` when `existing` is not a JSON
-/// object (or its `plugin` is not an array).
-fn merge_config(existing: Option<&str>, plugin: &str) -> Option<String> {
+/// OpenCode 2.x has no `--model`: the model alone, for an agent without the status plugin.
+pub fn add_model(env: &mut HashMap<String, String>, model: &str) {
+    match merge_config(env.get(CONFIG_ENV).map(String::as_str), None, Some(model)) {
+        Some(content) => {
+            env.insert(CONFIG_ENV.into(), content);
+        }
+        None => tracing::warn!(
+            "{CONFIG_ENV} is not a JSON object: OpenCode starts without the chosen model"
+        ),
+    }
+}
+
+/// `existing` with `plugin` added to its `plugin` array and `model` set (over the user's own);
+/// `None` when `existing` is not a JSON object (or its `plugin` is not an array).
+fn merge_config(
+    existing: Option<&str>,
+    plugin: Option<&str>,
+    model: Option<&str>,
+) -> Option<String> {
     let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
         Some(text) => serde_json::from_str::<Value>(text).ok()?,
         None => Value::Object(Default::default()),
     };
-    let list = config
-        .as_object_mut()?
-        .entry("plugin")
-        .or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut()?;
-    if !list.iter().any(|v| v.as_str() == Some(plugin)) {
-        list.push(Value::String(plugin.to_string()));
+    let object = config.as_object_mut()?;
+    if let Some(model) = model.filter(|m| !m.is_empty()) {
+        object.insert("model".into(), Value::String(model.to_string()));
+    }
+    if let Some(plugin) = plugin {
+        let list = object
+            .entry("plugin")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()?;
+        if !list.iter().any(|v| v.as_str() == Some(plugin)) {
+            list.push(Value::String(plugin.to_string()));
+        }
     }
     Some(config.to_string())
 }
@@ -110,16 +159,37 @@ struct Raw {
     text: Option<String>,
     #[serde(default)]
     retry: Option<Retry>,
+    /// 2.x: why the last execution failed.
+    #[serde(default)]
+    limit: Option<Retry>,
     #[serde(default)]
     turns: u64,
+    #[serde(default)]
+    session: Option<Value>,
 }
 
 #[derive(Deserialize)]
 struct Retry {
     #[serde(default)]
     message: String,
+    /// The error type of 2.x.
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
     #[serde(default)]
     next: Option<f64>,
+}
+
+impl Retry {
+    /// The usage limit this error stands for, if it is one.
+    fn usage_limit(self, continues_by_itself: bool) -> Option<UsageLimit> {
+        let limit_type = self.kind.as_deref().is_some_and(|k| {
+            k == "provider.quota" || (k.starts_with("provider.") && k.ends_with("-limit"))
+        });
+        (limit_type || is_limit(&self.message)).then(|| UsageLimit {
+            resets_at: self.next.filter(|n| *n > 0.0).map(|n| n as i64),
+            continues_by_itself,
+        })
+    }
 }
 
 /// Whether a retry message says that a usage or rate limit was hit.
@@ -134,6 +204,15 @@ fn is_limit(message: &str) -> bool {
     ]
     .iter()
     .any(|p| m.contains(p))
+}
+
+/// `value` when it is an OpenCode session id and nothing else: it goes on a command line.
+fn session_id(value: &Value) -> Option<String> {
+    let id = value.as_str()?;
+    let found = get_provider(ProviderId::Opencode)
+        .session_id_regex()?
+        .find(id)?;
+    (found.as_str() == id).then(|| id.to_string())
 }
 
 fn parse(bytes: &[u8], token: &str) -> Option<Report> {
@@ -154,16 +233,13 @@ fn parse(bytes: &[u8], token: &str) -> Option<Report> {
         },
         "working" => ReportedStatus::plain(OverviewStatus::Working),
         "retry" => {
-            usage_limit = raw
-                .retry
-                .filter(|r| is_limit(&r.message))
-                .map(|r| UsageLimit {
-                    resets_at: r.next.filter(|n| *n > 0.0).map(|n| n as i64),
-                    continues_by_itself: true,
-                });
+            usage_limit = raw.retry.and_then(|r| r.usage_limit(true));
             ReportedStatus::plain(OverviewStatus::Working)
         }
-        "idle" => ReportedStatus::plain(OverviewStatus::Idle),
+        "idle" => {
+            usage_limit = raw.limit.and_then(|r| r.usage_limit(false));
+            ReportedStatus::plain(OverviewStatus::Idle)
+        }
         _ => return None,
     };
     Some(Report {
@@ -172,6 +248,7 @@ fn parse(bytes: &[u8], token: &str) -> Option<Report> {
             usage_limit,
         },
         turns: raw.turns,
+        session: raw.session.as_ref().and_then(session_id),
     })
 }
 

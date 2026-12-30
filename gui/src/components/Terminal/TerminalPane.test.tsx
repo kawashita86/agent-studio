@@ -14,6 +14,8 @@ function outputOf(text = '', cap?: number): TerminalOutput {
 
 const { terminalState } = vi.hoisted(() => ({
   terminalState: {
+    /** Build real (never opened) xterms, to test against its parser. */
+    real: false,
     instances: [] as Array<{
       options: Record<string, unknown>
       write: ReturnType<typeof vi.fn>
@@ -30,7 +32,9 @@ const { terminalState } = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('@xterm/xterm', () => ({
+vi.mock('@xterm/xterm', async (importActual) => {
+  const actual = await importActual<typeof import('@xterm/xterm')>()
+  return {
   Terminal: class MockTerminal {
     cols = 80
     rows = 24
@@ -51,6 +55,14 @@ vi.mock('@xterm/xterm', () => ({
 
     constructor(options: Record<string, unknown> = {}) {
       this.options = options
+      if (terminalState.real) {
+        const real = new actual.Terminal(options)
+        // jsdom cannot render it, and the mocked addons cannot be loaded into it.
+        real.open = () => {}
+        real.loadAddon = () => {}
+        Object.defineProperty(real, 'unicode', { value: undefined })
+        return real as unknown as MockTerminal
+      }
       terminalState.instances.push(this)
     }
 
@@ -62,7 +74,8 @@ vi.mock('@xterm/xterm', () => ({
       return { dispose: vi.fn() }
     }
   }
-}))
+  }
+})
 
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class MockFitAddon {
@@ -172,6 +185,7 @@ describe('TerminalPane', () => {
 
   beforeEach(() => {
     terminalState.instances = []
+    terminalState.real = false
     vi.clearAllMocks()
 
     globalThis.ResizeObserver = class {
@@ -309,6 +323,53 @@ describe('TerminalPane', () => {
 
     expect(onData).toHaveBeenNthCalledWith(1, '\r')
     expect(onData).toHaveBeenNthCalledWith(2, 'a')
+  })
+
+  it('writes what was answered first, dropping replies but not keys, then the rest normally', () => {
+    const output = outputOf('old')
+    output.markAnswered()
+    output.append('new')
+    const onData = vi.fn()
+    render(<TerminalPane output={output} onData={onData} />)
+    const term = terminalState.instances[0]
+
+    expect(term.write.mock.calls.map((call) => call[0])).toEqual(['old'])
+    term.onDataHandler?.('\x1b[1;1R')
+    term.onDataHandler?.('x')
+    expect(onData.mock.calls).toEqual([['x']])
+
+    act(() => term.writeCallbacks.shift()?.())
+    expect(term.write).toHaveBeenLastCalledWith('new', expect.any(Function))
+    term.onDataHandler?.('\x1b[2;2R')
+    expect(onData).toHaveBeenLastCalledWith('\x1b[2;2R')
+    expect(output.answeredTo).toBe(output.end)
+  })
+
+  it('claims nothing in a pane that cannot send input', () => {
+    const output = outputOf('query')
+    render(<TerminalPane output={output} />)
+    expect(output.answeredTo).toBe(0)
+  })
+
+  it('answers a query of the real xterm parser once: live yes, replayed no', async () => {
+    terminalState.real = true
+    const onData = vi.fn()
+    const output = outputOf('hi\x1b[6n')
+    const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+
+    const first = render(<TerminalPane output={output} onData={onData} autoFocus={false} />)
+    await settle()
+    expect(onData.mock.calls).toEqual([['\x1b[1;3R']])
+    first.unmount()
+
+    onData.mockClear()
+    render(<TerminalPane output={output} onData={onData} autoFocus={false} />)
+    await settle()
+    expect(onData).not.toHaveBeenCalled()
+
+    act(() => output.append('\x1b[6n'))
+    await settle()
+    expect(onData.mock.calls).toEqual([['\x1b[1;3R']])
   })
 
   it('preserves raw line-ending semantics for TUI apps', () => {

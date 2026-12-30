@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use as_core::agents::fake_pty::FakePtyBackend;
 use as_core::agents::{AgentManager, ManagerOptions};
+use as_core::agents::{StartupOptions, fake_pty::FakePtyBackend};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig, ProtocolVersion};
 use rmcp::transport::StreamableHttpClientTransport;
@@ -12,9 +12,16 @@ use super::tools::*;
 use super::*;
 
 fn fake_manager() -> (AgentManager, FakePtyBackend) {
-    let backend = FakePtyBackend::new();
+    let backend = FakePtyBackend::echoing();
     let manager = AgentManager::with_options(ManagerOptions {
         backend: Arc::new(backend.clone()),
+        // A prompt waits behind the new agent's `/rename`; the fake CLI has no input box.
+        startup: StartupOptions {
+            title_settle: Duration::from_millis(10),
+            box_timeout: Duration::ZERO,
+            rename_gap: Duration::from_millis(50),
+            ..Default::default()
+        },
         ..Default::default()
     });
     (manager, backend)
@@ -129,6 +136,8 @@ async fn prompt_broadcast_kill_restart() {
     let dir = dir.path().to_string_lossy().to_string();
     t.create_agent(Parameters(create_params(&dir))).await;
     let id = manager.list()[0].id.clone();
+    // Its main window is up.
+    backend.ptys()[0].emit_data(b"\x1b]0;worker\x07");
 
     let sent = t
         .send_prompt(Parameters(SendPromptParams {

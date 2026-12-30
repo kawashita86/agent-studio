@@ -363,8 +363,13 @@ impl OverviewTracker {
                 .and_then(|e| e.session_id.clone())
                 .or_else(|| agent.session_id.clone());
             let config_dir = entry.map(|e| e.config_dir.clone());
-            let mut waiting_text = report.status.and_then(|s| s.waiting_text);
+            let mut waiting_text = report
+                .status
+                .filter(|s| s.status == derived.status)
+                .and_then(|s| s.waiting_text);
+            // A startup dialog has its own text; the transcript says nothing about it.
             if derived.status == OverviewStatus::NeedsYou
+                && waiting_text.is_none()
                 && agent.provider == ProviderId::Claude
                 && let (Some(reader), Some(sid)) =
                     (&mut self.deps.waiting_text, session_id.as_deref())

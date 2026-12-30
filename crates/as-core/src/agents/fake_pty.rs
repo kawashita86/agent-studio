@@ -10,12 +10,14 @@ use parking_lot::Mutex;
 
 use super::pty::{PtyBackend, PtyControl, PtyProcess, PtySpawnRequest, PtyWaiter};
 
+type DataSender = Arc<Mutex<Option<Sender<Vec<u8>>>>>;
+
 /// Handle to one fake process, kept by the test.
 #[derive(Clone)]
 pub struct FakePty {
     pub pid: u32,
     writes: Arc<Mutex<Vec<u8>>>,
-    data_tx: Arc<Mutex<Option<Sender<Vec<u8>>>>>,
+    data_tx: DataSender,
     exit_tx: Sender<i32>,
     signals: Arc<Mutex<Vec<bool>>>,
     resizes: Arc<Mutex<Vec<(u16, u16)>>>,
@@ -66,10 +68,30 @@ impl Read for ChannelReader {
     }
 }
 
-struct VecWriter(Arc<Mutex<Vec<u8>>>);
+struct VecWriter {
+    writes: Arc<Mutex<Vec<u8>>>,
+    /// [`FakePtyBackend::echoing`]: the output, and the row of the last echo.
+    echo: Option<(DataSender, usize)>,
+}
 impl Write for VecWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().extend_from_slice(buf);
+        self.writes.lock().extend_from_slice(buf);
+        if let Some((data, row)) = &mut self.echo {
+            let text = String::from_utf8_lossy(buf);
+            let text = text
+                .strip_prefix("\x1b[200~")
+                .and_then(|t| t.strip_suffix("\x1b[201~"))
+                .unwrap_or(&text);
+            if !text.starts_with('\x1b')
+                && !text.trim().is_empty()
+                && let Some(tx) = data.lock().as_ref()
+            {
+                // A row of its own, so that a repeated text shows once more.
+                *row = *row % 8 + 1;
+                // Below the first rows, which a test may use for the CLI's own lines.
+                let _ = tx.send(format!("\x1b[{};1H\x1b[2K{text}", *row + 2).into_bytes());
+            }
+        }
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -103,6 +125,7 @@ struct Registry {
     ptys: Vec<FakePty>,
     requests: Vec<PtySpawnRequest>,
     fail_with: Option<String>,
+    echoes: bool,
 }
 
 /// A [`PtyBackend`] whose processes are driven by the test.
@@ -114,6 +137,12 @@ pub struct FakePtyBackend {
 impl FakePtyBackend {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Processes that show what is typed into them (not in an input box).
+    pub fn echoing() -> Self {
+        let backend = Self::default();
+        backend.registry.lock().echoes = true;
+        backend
     }
     /// Processes spawned so far, oldest first.
     pub fn ptys(&self) -> Vec<FakePty> {
@@ -159,7 +188,10 @@ impl PtyBackend for FakePtyBackend {
                 rx: data_rx,
                 pending: Vec::new(),
             }),
-            writer: Box::new(VecWriter(pty.writes.clone())),
+            writer: Box::new(VecWriter {
+                writes: pty.writes.clone(),
+                echo: reg.echoes.then(|| (pty.data_tx.clone(), 0)),
+            }),
             control: Box::new(FakeControl {
                 signals: pty.signals.clone(),
                 resizes: pty.resizes.clone(),

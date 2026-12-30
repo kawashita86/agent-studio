@@ -105,11 +105,16 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     changed status kicks a poll; the blinking title does not. A title that never showed a spinner: silence rule.
   * *OpenCode* gets the plugin `opencode-status/agent-studio.js` through `OPENCODE_CONFIG_CONTENT` (appended to the
     user's own value when that is a JSON object, else left alone). The plugin writes
-    `opencode-status/<agentId>.json` (state, text, finished turns, a per-spawn token), read at every poll. A CLI with
+    `opencode-status/<agentId>.json` (state, text, finished turns, a per-spawn token; 1.x also the
+    session id, so that a restart continues the conversation), read at every poll. A CLI with
     another plugin API never writes and the silence rule applies.
+    2.x (`agents::opencode_version`: `--version`, cached until the program file changes) loads plugins only from a folder
+    (`opencode-status/agent-studio-v2/`), has no `--model` (the model goes into the same variable) and is started with
+    `--standalone`: its shared background service would not see the agent's environment.
   **Usage limit (`agents::usage_limit`, display only)**: `usageLimit { resetsAt, continuesByItself }`. Claude and
   Codex: read from the replayed visible screen (only when the output changed; Claude: the bottom rows, Codex: the last
-  `■` notice until something follows it or a turn runs). OpenCode: a `retry` status about a usage or rate limit.
+  `■` notice until something follows it or a turn runs). OpenCode: a `retry` status about a usage or rate limit
+  (2.x: a turn that failed on one).
   Nothing is ever typed into the agent.
   **Notifications**: an agent entering needs-you raises "Needs you" / `<name> needs permission: Run: ls`; the 5 s
   silence notification (`AgentWaiting`) is suppressed for agents that report (Claude matched in the registry, Codex,
@@ -376,11 +381,55 @@ the agent CLIs would (`rmcp` client: stdio servers are started with the configur
 with the configured headers), and runs `claude mcp list` per Claude profile. It never starts a server the user has not accepted
 (Claude project servers pending or rejected, Codex/OpenCode project stdio servers) unless "Test" is pressed on that server.
 
-## Startup dialogs of Claude
+## Startup dialogs and first prompts
 
-`agents::startup::TrustGate` holds the automatic startup input (`/rename`, the first prompt) while one of Claude's first-run dialogs is on
-the agent's output: folder trust, project MCP server approval, custom API key. They are matched by tolerant phrases
-(`DIALOG_PHRASES`, ANSI stripped, non-alphanumerics removed); answering = Enter or a digit typed by the user.
+`agents::startup` holds the automatic startup input (`/rename`, the first prompt) and Chat messages while a CLI cannot take them:
+
+* **Dialogs** (`TrustGate`, Claude and Codex): folder trust, project MCP server approval, custom API key, Claude's bypass-mode
+  warning, Codex's Windows sandbox question and the one after a failed setup. They are matched by tolerant phrases in the output;
+  each kind needs its own answer (Enter or a digit typed by the user), then new output and a settle time. Meanwhile the agent
+  reports "needs you". Unanswered for 5 minutes, the held input is dropped and logged.
+* **Sandbox setup** (Codex on Windows) needs no answer. Its clock keeps drawing, so the screen is replayed once a second and the
+  setup is over when its text is gone (limit 15 minutes).
+* **Ready**: once the CLI set its own window title (`TitleGate`; the program path that ConPTY sets does not count), plus 1.5 s, or
+  for Claude and Codex a fifth of the start time (at most 10 s). Claude must also show its input box (a `>` row under a rule
+  or a box edge); if none is recognised 20 s later, the app goes on. Without a title, Claude is ready when the replayed screen, 20 s
+  after something was drawn, shows no question. Codex never is: its screen looks ready long before it asks about the sandbox.
+  After 60 s without a title it "needs you", and an Enter in the terminal then says that it is ready (titles switched off).
+  An empty title takes Codex's earlier one back: it is closing.
+* **Claude's auto-mode question** ("Make auto mode your default permission mode?", "Yes" preselected) is over once the replayed
+  screen no longer shows it, because Esc and any letter close it too.
+* **OpenCode's model**: its first input waits until the model line shows the chosen model (20 s at most when the name is unclear).
+  While it shows its own hosted service instead, nothing is sent and the agent "needs you"; Enter in the terminal overrules.
+* **Typing** (`Shared::submit`, all messages and `/rename`): look at the screen, type, wait until the text shows, look again,
+  press Enter. **Enter is never pressed for a text that was not seen** (`submit::Expected`: it shows once more than before, or
+  is new in the input box). The wait has no limit. After 30 s the agent "needs you" ("Press Enter in the terminal if your
+  message is still there"); if the user presses Enter in the terminal meanwhile, the app presses none. Following messages
+  wait their turn. A question in between holds the Enter; the text is typed again if it has not shown 5 s after
+  the answer. Afterwards the text
+  must have left the input box (`submit::text_in_input`); while it stays, Enter is pressed again (5 times at most), never at a
+  question or permission dialog. Claude gets no second Enter otherwise.
+* The input after `/rename` keeps 1.5 s distance from it. The gate closes for good after the last startup Enter.
+* **The user's text**: an input box may hold what the user typed and did not send. The app writes no Enter of its own, and a
+  restart writes nothing by itself. `agents::draft` follows the keys (not the terminal's replies): characters, pastes,
+  Backspace, Enter, Ctrl-C, Ctrl-U; history recall makes the content unknown.
+  * `/rename` is typed only into an empty box. Else it stays pending, the rest of the startup goes on, and it is typed 1.5 s
+    after the box is empty. Messages and first prompts do not wait.
+  * While `/rename` is typed, the user's keys are held and written after it, at the latest after 10 s, or at once when a
+    question comes up. Terminal replies are never held. Keys released early are never followed by a further Enter.
+* **Permission questions**: Enter answers them, so messages, first prompts and `/rename` wait, in order and without a limit, until
+  the user has answered (`Shared::asks`: Claude by its screen, Codex by its title, OpenCode by its status file). After the
+  answer the app waits 1.5 s more: a slow CLI is still busy with it.
+* Nothing is typed once the agent was asked to stop.
+* **A stopped agent stays stopped**: what the terminal sends by itself (focus, mouse and device replies) starts no process
+  and is dropped. A real key starts it. When a process ends, the daemon adds a sequence to its output that switches off mouse,
+  focus and paste reports and shows the cursor. The alternate screen stays.
+* **Session id before a new process**: a restart, or input to a stopped agent, asks the session locator once when no id is
+  known yet, so that the new process resumes the conversation.
+
+**Windows Installer**: an app opened by the MSI inherits the Redirection Trust policy, and so do the daemon and agents: junctions made
+by a normal user fail with error 448. `as_gui::redirection_trust` reopens the app once through Explorer (marker file in the data
+folder against a loop); preflight tells a blocked CLI from a missing one.
 
 ## Crates
 

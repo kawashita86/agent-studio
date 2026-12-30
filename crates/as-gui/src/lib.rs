@@ -14,6 +14,7 @@ pub mod link;
 pub mod logging;
 pub mod native;
 pub mod quit;
+pub mod redirection_trust;
 
 use std::path::PathBuf;
 
