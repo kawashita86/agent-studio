@@ -202,6 +202,7 @@ const baseConfig: AppConfig = {
   gitPanelDisplayMode: 'overlay',
   editorPanelDisplayMode: 'overlay',
   claudeProfileByProject: {},
+  worktreeSetupByProject: {},
   usage: { alertsEnabled: false, sessionAlertPercent: 80, weeklyAlertPercent: 90, chipProvider: 'auto', showCost: true }
 }
 

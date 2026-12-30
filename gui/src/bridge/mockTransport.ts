@@ -88,6 +88,23 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
 
     // Connection state (always connected: there is no daemon)
     getDaemonStatus: () => ({ connected: true }),
+    getWorktreeSetup: ((dir: string) => ({ command: config.worktreeSetupByProject[dir] ?? '', branch: 'main' })) as Handler,
+    setWorktreeSetup: ((dir: string, command: string) => {
+      const map = { ...config.worktreeSetupByProject }
+      if (command.trim()) map[dir] = command.trim()
+      else delete map[dir]
+      config = { ...config, worktreeSetupByProject: map }
+      emit('onConfigChange', structuredClone(config))
+    }) as Handler,
+    gitListBaseBranches: () =>
+      ['main', 'develop', 'origin/main'].map((name) => ({
+        name,
+        isCurrent: name === 'main',
+        isRemote: name.startsWith('origin/'),
+        upstream: null,
+        aheadOfUpstream: 0,
+        behindUpstream: 0
+      })),
     answerPermission: noop,
     previewHydraImport: () => ({
       dir: '~/.config/Hydra',

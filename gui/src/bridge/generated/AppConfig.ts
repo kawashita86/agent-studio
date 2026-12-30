@@ -60,7 +60,12 @@ terminalEnableWebgl: boolean, freeTerminalLifecyclePolicy: FreeTerminalLifecycle
  * Claude profile (`CLAUDE_CONFIG_DIR`) per project directory. Subfolders
  * inherit; the longest matching path wins. `""` forces the default profile.
  */
-claudeProfileByProject: { [key in string]: string }, usage: UsageSettings, 
+claudeProfileByProject: { [key in string]: string }, 
+/**
+ * Command run in a new worktree before its agent, per main checkout. Typed by the user;
+ * never read from the repository.
+ */
+worktreeSetupByProject: { [key in string]: string }, usage: UsageSettings, 
 /**
  * The daemon asks GitHub Releases for a newer version (at start and every 6 h).
  */

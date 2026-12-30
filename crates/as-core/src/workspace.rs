@@ -41,6 +41,10 @@ pub struct PersistedWorkspaceAgent {
     pub worktree_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_root: Option<String>,
     /// Explicit Claude profile chosen when the agent was created (`""` = default profile).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_config_dir: Option<String>,
@@ -153,6 +157,8 @@ mod tests {
             work_mode: Some(WorkMode::Local),
             worktree_path: None,
             worktree_branch: None,
+            worktree_port: None,
+            worktree_root: None,
             claude_config_dir: None,
             rename_pending: false,
         }

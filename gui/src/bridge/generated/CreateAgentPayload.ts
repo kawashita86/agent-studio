@@ -9,4 +9,8 @@ export type CreateAgentPayload = { name: string, projectDir: string, provider: P
 /**
  * Explicit Claude profile for this agent; `Some("")` = default profile, `None` = project mapping.
  */
-claudeConfigDir: string | null, yolo: boolean, initialPrompt: string, resumeSessionId: string | null, isManager: boolean, workMode: WorkMode, };
+claudeConfigDir: string | null, yolo: boolean, initialPrompt: string, resumeSessionId: string | null, isManager: boolean, workMode: WorkMode, 
+/**
+ * Worktree mode: start the new branch from this one instead of the current one.
+ */
+worktreeBase: string | null, };

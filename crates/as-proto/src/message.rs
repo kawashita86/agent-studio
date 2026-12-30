@@ -1,6 +1,7 @@
 //! Protocol messages. JSON, adjacently tagged (`{"type": "...", "payload": ...}`) with snake_case
 //! names, so adding a variant never changes the encoding of the others. Binary data is base64.
 
+use as_core::WorktreeSetupInfo;
 use as_core::agents::providers::PreflightResult;
 use as_core::fs::{DirSuggestion, FileContent, FsEntry, ImageData, SearchHit};
 use as_core::git::{
@@ -186,6 +187,17 @@ pub enum Request {
     SetProjectProfile {
         project_dir: String,
         config_dir: Option<String>,
+    },
+    /// For a new worktree of the repository at `dir`: its saved setup command and the current
+    /// branch. Answers `WorktreeSetup`, `None` when `dir` is no git folder.
+    GetWorktreeSetup {
+        dir: String,
+    },
+    /// Save the setup command of the project (`worktreeSetupByProject`, keyed by the main
+    /// checkout of `project_dir`); an empty command removes it. Answers `Config`.
+    SetWorktreeSetup {
+        project_dir: String,
+        command: String,
     },
     /// Models of a provider, discovered from its CLI when possible (cached).
     ListProviderModels {
@@ -586,6 +598,7 @@ pub enum Response {
     GitBranches(Vec<GitBranch>),
     GitFileContents(Box<GitFileContents>),
     GitWorktree(Box<GitWorktree>),
+    WorktreeSetup(Option<WorktreeSetupInfo>),
     GitPr(Box<GitPrDiff>),
     FsEntries(Vec<FsEntry>),
     FileContent(FileContent),

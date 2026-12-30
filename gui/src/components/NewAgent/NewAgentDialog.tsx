@@ -12,6 +12,8 @@ import opencodeIcon from '../../assets/icons/opencode.svg'
 
 const PROVIDER_ICONS: Record<ProviderId, string> = { claude: claudeIcon, codex: codexIcon, opencode: opencodeIcon }
 import styles from './NewAgentDialog.module.css'
+import { WorktreeOptions } from './WorktreeOptions'
+import { useWorktreeOptions } from './useWorktreeOptions'
 
 const PROVIDERS: ProviderId[] = ['claude', 'codex', 'opencode']
 
@@ -146,15 +148,16 @@ export function NewAgentDialog({
   }, [codexReasoningOptions, provider, reasoningEffort])
 
   const effectiveModel = useCustomModel ? customModel.trim() : model
+  const worktree = useWorktreeOptions(projectDir.trim(), workMode === 'worktree' && !isManager)
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!isManager && !projectDir.trim()) return
     if (resumeExisting && !selectedSessionId) return
-    if (!effectiveModel) return
+    if (!effectiveModel || worktree.saving) return
 
     setSubmitError(null)
-    const submitted = onSubmit({
+    const payload: CreateAgentPayload = {
       name: name.trim(),
       projectDir: isManager ? '' : projectDir.trim(),
       provider,
@@ -166,9 +169,15 @@ export function NewAgentDialog({
       initialPrompt: initialPrompt.trim(),
       resumeSessionId: resumeExisting ? selectedSessionId : null,
       isManager,
-      workMode
-    })
-    void Promise.resolve(submitted).catch((err: unknown) => setSubmitError(err instanceof Error ? err.message : String(err)))
+      workMode,
+      worktreeBase: worktree.base || undefined
+    }
+    const fail = (err: unknown): void => setSubmitError(err instanceof Error ? err.message : String(err))
+    const create = (): void => void Promise.resolve(onSubmit(payload)).catch(fail)
+    // The command is saved first: the daemon runs the saved one.
+    const saved = worktree.save()
+    if (saved) void saved.then(create, fail)
+    else create()
   }
 
   const handleBrowse = async () => {
@@ -420,6 +429,8 @@ export function NewAgentDialog({
               </span>
             </div>
           )}
+
+          <WorktreeOptions options={worktree} />
 
           {/* Provider */}
           <div className={styles.field}>
@@ -677,7 +688,7 @@ export function NewAgentDialog({
           <button
             className={styles.submitBtn}
             type="submit"
-            disabled={(!isManager && !projectDir.trim()) || (resumeExisting && !selectedSessionId) || !effectiveModel}
+            disabled={(!isManager && !projectDir.trim()) || (resumeExisting && !selectedSessionId) || !effectiveModel || worktree.saving}
           >
             Create Agent
           </button>

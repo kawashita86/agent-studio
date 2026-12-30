@@ -16,6 +16,7 @@ describe('bridge README', () => {
     implemented.delete('previewHydraImport')
     implemented.delete('applyHydraImport')
     implemented.delete('readImage')
+    for (const m of ['gitListBaseBranches', 'getWorktreeSetup', 'setWorktreeSetup']) implemented.delete(m)
     for (const m of MCP_METHODS) implemented.delete(m)
     expect([...wired].sort()).toEqual([...implemented].sort())
     // After G2b only the deferred remote-control methods (P11) are stubs.

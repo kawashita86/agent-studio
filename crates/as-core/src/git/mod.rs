@@ -15,6 +15,7 @@ mod status;
 mod types;
 mod unified_diff;
 mod worktree;
+mod worktree_include;
 
 #[cfg(test)]
 mod tests;
@@ -30,3 +31,4 @@ pub use unified_diff::{
     parse_pr_diff, parse_unified_diff, split_diff_by_file,
 };
 pub use worktree::parse_worktree_list;
+pub use worktree_include::IncludeReport;

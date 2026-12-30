@@ -9,6 +9,7 @@ import type { UsagePeriod, UsageState, UsageSummary } from '@shared/usage/types'
 import type { AgentDetails, HistoryResponse, OverviewEvent, OverviewSnapshot, WaitsResponse } from '@shared/overview/types'
 import type {
   CreateAgentPayload,
+  WorktreeSetupInfo,
   AgentState,
   AgentOutputPayload,
   AgentStatusPayload,
@@ -147,6 +148,12 @@ export interface HydraAPI {
   gitCommit: (projectDir: string, message: string, files?: string[]) => Promise<string>
   gitPush: (projectDir: string) => Promise<void>
   gitListBranches: (projectDir: string) => Promise<GitBranch[]>
+  /** Local and remote branches (`gitListBranches` is local only). */
+  gitListBaseBranches: (projectDir: string) => Promise<GitBranch[]>
+  /** `null` when the folder is no git repository; rejects with a daemon that does not know worktree setup. */
+  getWorktreeSetup: (projectDir: string) => Promise<WorktreeSetupInfo | null>
+  /** An empty command removes it. */
+  setWorktreeSetup: (projectDir: string, command: string) => Promise<void>
   gitCheckout: (projectDir: string, branchName: string) => Promise<void>
   gitCreateBranch: (projectDir: string, branchName: string, startPoint?: string) => Promise<void>
   gitWorktreeCreate: (projectDir: string, branchName: string) => Promise<{ worktreePath: string; branch: string }>
@@ -294,6 +301,9 @@ export function createHydraApi(bridge: Bridge): HydraAPI {
     gitCommit: (projectDir: string, message: string, files?: string[]) => bridge.call<string>('gitCommit', projectDir, message, files),
     gitPush: (projectDir: string) => bridge.call<void>('gitPush', projectDir),
     gitListBranches: (projectDir: string) => bridge.call<GitBranch[]>('gitListBranches', projectDir),
+    gitListBaseBranches: (projectDir: string) => bridge.call<GitBranch[]>('gitListBaseBranches', projectDir),
+    getWorktreeSetup: (projectDir: string) => bridge.call<WorktreeSetupInfo | null>('getWorktreeSetup', projectDir),
+    setWorktreeSetup: (projectDir: string, command: string) => bridge.call<void>('setWorktreeSetup', projectDir, command),
     gitCheckout: (projectDir: string, branchName: string) => bridge.call<void>('gitCheckout', projectDir, branchName),
     gitCreateBranch: (projectDir: string, branchName: string, startPoint?: string) => bridge.call<void>('gitCreateBranch', projectDir, branchName, startPoint),
     gitWorktreeCreate: (projectDir: string, branchName: string) => bridge.call<{ worktreePath: string; branch: string }>('gitWorktreeCreate', projectDir, branchName),

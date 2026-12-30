@@ -36,7 +36,8 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
 - **Agents that outlive the window**: with agents running, closing the app can leave them running in the daemon; open the app again and
   you are back. With nothing running the daemon stops with the app.
 - **Resume sessions** of Claude and Codex, import existing sessions as idle agents, several **Claude profiles**
-  (`CLAUDE_CONFIG_DIR`) mapped per project, optional **git worktree per agent**.
+  (`CLAUDE_CONFIG_DIR`) mapped per project, optional **git worktree per agent** (from a base branch of your choice, with the ignored files listed in
+  `.worktreeinclude`, its own ports in `AGENT_STUDIO_PORT` and a setup command such as `npm ci`).
 - **Notifications** when an agent needs you, finishes or fails (in-app and OS notifications). "Needs you" works for Claude Code,
   Codex and OpenCode (Allow / Deny from the Overview: Claude only).
 - **At usage limit**: the Overview says when an agent is stopped by a usage limit, when it resets and whether the CLI goes on by itself.

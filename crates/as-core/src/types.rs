@@ -104,6 +104,12 @@ pub struct AgentConfig {
     pub work_mode: WorkMode,
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
+    /// First of the worktree agent's ten ports (`AGENT_STUDIO_PORT`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_port: Option<u16>,
+    /// Main checkout of the worktree's repository (`AGENT_STUDIO_PROJECT_ROOT`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_root: Option<String>,
 }
 
 impl Default for AgentConfig {
@@ -124,6 +130,8 @@ impl Default for AgentConfig {
             work_mode: WorkMode::Local,
             worktree_path: None,
             worktree_branch: None,
+            worktree_port: None,
+            worktree_root: None,
         }
     }
 }
@@ -524,6 +532,9 @@ pub struct AppConfig {
     /// Claude profile (`CLAUDE_CONFIG_DIR`) per project directory. Subfolders
     /// inherit; the longest matching path wins. `""` forces the default profile.
     pub claude_profile_by_project: BTreeMap<String, String>,
+    /// Command run in a new worktree before its agent, per main checkout. Typed by the user;
+    /// never read from the repository.
+    pub worktree_setup_by_project: BTreeMap<String, String>,
     pub usage: UsageSettings,
     /// The daemon asks GitHub Releases for a newer version (at start and every 6 h).
     pub check_for_updates: bool,
@@ -572,6 +583,7 @@ impl Default for AppConfig {
             git_panel_display_mode: PanelDisplayMode::Overlay,
             editor_panel_display_mode: PanelDisplayMode::Overlay,
             claude_profile_by_project: BTreeMap::new(),
+            worktree_setup_by_project: BTreeMap::new(),
             usage: UsageSettings::default(),
             check_for_updates: true,
         }
@@ -596,6 +608,19 @@ pub struct CreateAgentPayload {
     pub resume_session_id: Option<String>,
     pub is_manager: bool,
     pub work_mode: WorkMode,
+    /// Worktree mode: start the new branch from this one instead of the current one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_base: Option<String>,
+}
+
+/// What the New Agent dialog shows for a git folder.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorktreeSetupInfo {
+    /// The saved setup command of the project; empty when there is none.
+    pub command: String,
+    /// Current branch of the folder; `None` when detached.
+    pub branch: Option<String>,
 }
 
 #[cfg(test)]

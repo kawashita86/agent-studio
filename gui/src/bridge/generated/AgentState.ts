@@ -15,4 +15,12 @@ endedAt: string | null, lastActivityAt: string, id: string, name: string, projec
 /**
  * Explicit Claude profile (`CLAUDE_CONFIG_DIR`) chosen at creation; `Some("")` = default profile.
  */
-claudeConfigDir: string | null, yolo: boolean, isManager: boolean, sessionId: string | null, initialPrompt: string, createdAt: string, workMode: WorkMode, worktreePath: string | null, worktreeBranch: string | null, };
+claudeConfigDir: string | null, yolo: boolean, isManager: boolean, sessionId: string | null, initialPrompt: string, createdAt: string, workMode: WorkMode, worktreePath: string | null, worktreeBranch: string | null, 
+/**
+ * First of the worktree agent's ten ports (`AGENT_STUDIO_PORT`).
+ */
+worktreePort: number | null, 
+/**
+ * Main checkout of the worktree's repository (`AGENT_STUDIO_PROJECT_ROOT`).
+ */
+worktreeRoot: string | null, };

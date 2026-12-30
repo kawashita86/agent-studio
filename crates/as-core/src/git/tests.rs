@@ -669,3 +669,117 @@ fn a_slow_command_is_killed_on_timeout() {
     let err = g.git(tmp.path(), &args!["log"]);
     assert!(matches!(err, Err(GitError::Timeout { .. })) || err.is_ok());
 }
+
+#[test]
+fn worktree_starts_at_the_base_without_tracking_a_remote_one() {
+    need_git!();
+    let (tmp, g) = init_repo();
+    let d = tmp.path();
+    run(&g, d, &["checkout", "-q", "-b", "other"]);
+    write(d, "other.txt", "x\n");
+    run(&g, d, &["add", "other.txt"]);
+    run(&g, d, &["commit", "-q", "-m", "other"]);
+    run(&g, d, &["checkout", "-q", "main"]);
+    run(&g, d, &["remote", "add", "origin", "."]);
+    run(&g, d, &["fetch", "-q", "origin"]);
+
+    let wt = g
+        .worktree_create(d, "studio/a", Some("origin/other"))
+        .unwrap();
+    let path = PathBuf::from(&wt.path);
+    assert!(path.join("other.txt").is_file());
+    let tracked = run(
+        &g,
+        d,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)",
+            "refs/heads/studio/a",
+        ],
+    );
+    assert_eq!(tracked.trim(), "");
+
+    for bad in ["", "  ", "-f", "--track", "a\0b"] {
+        assert!(
+            matches!(
+                g.worktree_create(d, "studio/b", Some(bad)),
+                Err(GitError::InvalidInput(_))
+            ),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn worktreeinclude_copies_only_ignored_untracked_matches() {
+    need_git!();
+    let (tmp, g) = init_repo();
+    let d = tmp.path();
+    write(d, ".gitignore", ".env*\nsecrets/\ncache/\n");
+    write(d, "tracked.env", "tracked\n");
+    write(d, ".env.tracked", "tracked\n");
+    run(&g, d, &["add", "-f", ".gitignore", ".env.tracked"]);
+    run(&g, d, &["commit", "-q", "-m", "ignore"]);
+    write(d, ".env", "root\n");
+    write(d, ".env.skip", "no\n");
+    write(d, "secrets/deep/key", "key\n");
+    write(d, "cache/big", "not listed\n");
+    write(d, "plain.local", "untracked, not ignored\n");
+    write(d, ".worktrees/old/.env", "another worktree\n");
+    write(
+        d,
+        ".worktreeinclude",
+        ".env*\n!.env.skip\nsecrets/\n*.local\n",
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(d.join(".env"), fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", d.join(".env.link")).unwrap();
+    }
+
+    let wt = g.worktree_create(d, "studio/a", None).unwrap();
+    let to = PathBuf::from(&wt.path);
+    let report = g.copy_worktree_includes(d, &to).unwrap();
+    assert_eq!(
+        report,
+        IncludeReport {
+            copied: 2,
+            failed: 0
+        }
+    );
+    assert_eq!(
+        norm(&fs::read_to_string(to.join(".env")).unwrap()),
+        "root\n"
+    );
+    assert!(to.join("secrets/deep/key").is_file());
+    for absent in [
+        ".env.skip",
+        "plain.local",
+        "cache",
+        ".worktrees",
+        ".env.link",
+    ] {
+        assert!(!to.join(absent).exists(), "{absent}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(to.join(".env")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // Existing files stay; a file that cannot be written is counted.
+    write(&to, ".env", "changed\n");
+    fs::remove_dir_all(to.join("secrets")).unwrap();
+    write(&to, "secrets", "a file where the folder should be\n");
+    let report = g.copy_worktree_includes(d, &to).unwrap();
+    assert_eq!(
+        report,
+        IncludeReport {
+            copied: 0,
+            failed: 1
+        }
+    );
+    assert_eq!(fs::read_to_string(to.join(".env")).unwrap(), "changed\n");
+}

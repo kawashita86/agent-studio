@@ -743,3 +743,12 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
   permission questions. New CLI versions bring new questions: add them to `startup::PHRASES`.
 - A user can quit inside the CLI, without Stop. An empty window title tells that Codex is closing.
 - Open: a very slow Codex sometimes gets the first of two waiting messages twice after a denied permission. The app writes it once.
+
+## Worktree setup command (2026-12-30)
+
+- Anything that types into "the agent's PTY" (messages, `/rename`, broadcast, screen detectors) must skip the setup run
+  (`Run::setup`): it is not the CLI.
+- The CLI's questions are read from the replayed output of the whole agent: scroll the setup's output off the screen
+  before the CLI starts.
+- `cmd.exe` cannot take a command line with quotes as one argument (`portable-pty` escapes them the MSVC way): pass it in
+  an environment variable and run `cmd /d /c %NAME%`. Not yet tried on Windows.

@@ -16,6 +16,7 @@ pub mod shell;
 pub mod startup;
 pub mod submit;
 pub mod usage_limit;
+mod worktree_setup;
 
 pub use manager::{
     AgentActivity, AgentEvent, AgentManager, DiscoverySchedule, ManagerError, ManagerOptions,

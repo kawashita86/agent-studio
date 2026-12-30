@@ -2,7 +2,7 @@
 // Differences handled here: Hydra's status is three path lists (the daemon's is a file list with flags), `gitCommit`
 // without files means "commit everything" (the daemon commits what is staged, so everything is staged first), the diff
 // viewer wants HEAD versus the work tree (the daemon offers index/work tree and HEAD/index), and branches are local only.
-import type { GitBranch, GitCommit, GitDiffStats, GitFileContents, GitPrDiff, GitStatus } from '@shared/types'
+import type { GitBranch, GitCommit, GitDiffStats, GitFileContents, GitPrDiff, GitStatus, WorktreeSetupInfo } from '@shared/types'
 import type { BridgeContext, MethodGroup } from './context'
 import { compact } from './mappers'
 import type { GitCommit as ProtoGitCommit, GitStatus as ProtoGitStatus } from './generated'
@@ -68,6 +68,11 @@ export function createGitMethods(ctx: BridgeContext): MethodGroup {
       await ctx.call('git_push', { dir }, 'text')
     }) as never,
     gitListBranches: (async (dir: string) => mapGitBranches(await ctx.call<GitBranch[]>('git_branches', { dir }, 'git_branches'))) as never,
+    gitListBaseBranches: ((dir: string) => ctx.call<GitBranch[]>('git_branches', { dir }, 'git_branches')) as never,
+    getWorktreeSetup: ((dir: string) => ctx.call<WorktreeSetupInfo | null>('get_worktree_setup', { dir }, 'worktree_setup')) as never,
+    setWorktreeSetup: (async (dir: string, command: string) => {
+      await ctx.call('set_worktree_setup', { project_dir: dir, command }, 'config')
+    }) as never,
     gitCheckout: (async (dir: string, branch: string) => {
       await ctx.call('git_checkout', { dir, branch }, 'ok')
     }) as never,
@@ -98,5 +103,5 @@ export function createGitMethods(ctx: BridgeContext): MethodGroup {
 
 export const GIT_METHODS = [
   'getGitStatus', 'getGitLog', 'getGitDiff', 'getGitDiffStats', 'gitCommit', 'gitPush', 'gitListBranches', 'gitCheckout',
-  'gitCreateBranch', 'gitWorktreeCreate', 'gitWorktreeRemove', 'gitFileContents', 'gitFetchPr', 'gitPrFileDiff'
+  'gitCreateBranch', 'gitWorktreeCreate', 'gitWorktreeRemove', 'gitListBaseBranches', 'getWorktreeSetup', 'setWorktreeSetup', 'gitFileContents', 'gitFetchPr', 'gitPrFileDiff'
 ] as const
