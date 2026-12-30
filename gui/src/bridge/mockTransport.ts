@@ -98,7 +98,7 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     }) as Handler,
     restartAgent: ((id: string) => updateAgent(id, { status: 'running', pid: 5000 })) as Handler,
     listAgents: () => agents.map((a) => ({ ...a })),
-    toggleYolo: ((id: string, yolo: boolean) => updateAgent(id, { yolo })) as Handler,
+    toggleYolo: ((id: string, yolo: boolean) => updateAgent(id, yolo ? { yolo, sandbox: false } : { yolo })) as Handler,
     renameAgent: ((id: string, name: string) => updateAgent(id, { name })) as Handler,
     setAgentModel: ((id: string, model: string) => updateAgent(id, { model })) as Handler,
     getAgentBuffer: ((id: string) => sampleTerminalBuffer(agents.find((a) => a.id === id)?.name ?? id)) as Handler,
@@ -167,7 +167,8 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     getConfigPath: () => `${info.dataDir}/config.json`,
     toggleGlobalYolo: ((enabled: boolean) => {
       config = { ...config, globalYolo: enabled }
-      agents = agents.map((a) => ({ ...a, yolo: enabled }))
+      agents = agents.map((a) => ({ ...a, yolo: enabled, sandbox: enabled ? false : a.sandbox }))
+      emit('onAgentsChanged')
       return agents.map((a) => a.id)
     }) as Handler,
 

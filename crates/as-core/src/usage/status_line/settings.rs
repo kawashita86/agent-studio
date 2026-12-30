@@ -154,11 +154,16 @@ pub fn windows_command(script: &str, out: &str) -> Option<String> {
     ))
 }
 
-/// The content of the `--settings` file: `statusLine` and nothing else.
-pub fn settings_json(mut fields: Map<String, Value>, command: String) -> String {
+/// The content of the `--settings` file: `statusLine`, plus what the agent's options need (`extra`).
+/// Claude Code gets one `--settings` only.
+pub fn settings_json(
+    mut fields: Map<String, Value>,
+    command: String,
+    extra: &Map<String, Value>,
+) -> String {
     fields.insert("type".into(), "command".into());
     fields.insert("command".into(), command.into());
-    let mut root = Map::new();
+    let mut root = extra.clone();
     root.insert("statusLine".into(), Value::Object(fields));
     Value::Object(root).to_string()
 }

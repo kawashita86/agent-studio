@@ -38,6 +38,11 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
 - **Resume sessions** of Claude and Codex, import existing sessions as idle agents, several **Claude profiles**
   (`CLAUDE_CONFIG_DIR`) mapped per project, optional **git worktree per agent** (from a base branch of your choice, with the ignored files listed in
   `.worktreeinclude`, its own ports in `AGENT_STUDIO_PORT` and a setup command such as `npm ci`).
+- **Permissions per agent**: *Ask*, *YOLO* (skip all prompts) and, for Claude on Linux, macOS and WSL2, *Sandbox*: edits in the
+  project and shell commands inside Claude Code's own sandbox run without asking; other commands and new websites still ask, and
+  file tools, hooks and MCP servers are not sandboxed. On Linux it needs `bubblewrap` and `socat`
+  (`sudo apt install bubblewrap socat`); a system where it cannot work, for example
+  because of AppArmor on Ubuntu, is told before the agent starts; it never runs unsandboxed instead.
 - **Notifications** when an agent needs you, finishes or fails (in-app and OS notifications). "Needs you" works for Claude Code,
   Codex and OpenCode (Allow / Deny from the Overview: Claude only).
 - **At usage limit**: the Overview says when an agent is stopped by a usage limit, when it resets and whether the CLI goes on by itself.
@@ -103,7 +108,7 @@ Agent Studio never updates itself. It checks GitHub Releases now and then and te
 ## Quick start
 
 Start **Agent Studio**. The first launch starts the daemon and shows an empty sidebar. Then create an agent (directory, provider,
-model, YOLO = skip permission prompts, optional first prompt) from the sidebar or the command palette; its terminal opens. The palette
+model, permissions, optional first prompt) from the sidebar or the command palette; its terminal opens. The palette
 (`Ctrl/Cmd+K`) lists every command and key binding.
 
 ## Configuration

@@ -7,6 +7,7 @@ export interface FilterState {
   statuses: AgentStatus[]
   providers: ProviderId[]
   yolo: boolean | null
+  sandbox: boolean | null
   manager: boolean | null
   ageDays: number | null
 }
@@ -15,6 +16,7 @@ export const EMPTY_FILTER: FilterState = {
   statuses: [],
   providers: [],
   yolo: null,
+  sandbox: null,
   manager: null,
   ageDays: 7,
 }
@@ -56,6 +58,7 @@ function filterAgents(agents: AgentState[], filter: FilterState, ageDays: number
     if (filter.statuses.length > 0 && !filter.statuses.includes(a.status)) return false
     if (filter.providers.length > 0 && !filter.providers.includes(a.provider)) return false
     if (filter.yolo === true && !a.yolo) return false
+    if (filter.sandbox === true && !a.sandbox) return false
     if (filter.manager === true && !a.isManager) return false
     if (cutoff !== null) {
       const isActive = a.status === 'running' || a.status === 'starting'
@@ -70,6 +73,7 @@ export function isFilterActive(filter: FilterState): boolean {
     filter.statuses.length > 0 ||
     filter.providers.length > 0 ||
     filter.yolo !== null ||
+    filter.sandbox !== null ||
     filter.manager !== null ||
     filter.ageDays !== EMPTY_FILTER.ageDays
   )
@@ -85,6 +89,7 @@ export function getActiveChips(filter: FilterState): FilterChip[] {
   for (const s of filter.statuses) chips.push({ key: `status:${s}`, label: s })
   for (const p of filter.providers) chips.push({ key: `provider:${p}`, label: p })
   if (filter.yolo === true) chips.push({ key: 'flag:yolo', label: 'yolo' })
+  if (filter.sandbox === true) chips.push({ key: 'flag:sandbox', label: 'sandbox' })
   if (filter.manager === true) chips.push({ key: 'flag:manager', label: 'manager' })
   if (filter.ageDays !== EMPTY_FILTER.ageDays) chips.push({ key: 'age', label: `< ${filter.ageDays}d` })
   return chips
@@ -100,6 +105,7 @@ export function removeChip(filter: FilterState, chipKey: string): FilterState {
     return { ...filter, providers: filter.providers.filter((p) => p !== val) }
   }
   if (chipKey === 'flag:yolo') return { ...filter, yolo: null }
+  if (chipKey === 'flag:sandbox') return { ...filter, sandbox: null }
   if (chipKey === 'flag:manager') return { ...filter, manager: null }
   if (chipKey === 'age') return { ...filter, ageDays: EMPTY_FILTER.ageDays }
   return filter

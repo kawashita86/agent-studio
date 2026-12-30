@@ -26,6 +26,8 @@ pub struct PersistedWorkspaceAgent {
     pub provider: Option<ProviderId>,
     pub model: ModelId,
     pub yolo: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_manager: Option<bool>,
     #[serde(default)]
@@ -149,6 +151,7 @@ mod tests {
             provider: Some(ProviderId::Codex),
             model: "gpt-5.4".into(),
             yolo: true,
+            sandbox: false,
             is_manager: None,
             session_id: None,
             created_at: "2026-01-01T00:00:00.000Z".into(),
@@ -224,5 +227,18 @@ mod tests {
         let path = dir.path().join("workspace.json");
         std::fs::write(&path, "oops").unwrap();
         assert!(WorkspaceStore::at(&path).get_agents().is_empty());
+    }
+
+    #[test]
+    fn the_sandbox_flag_is_stored_and_older_files_load_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let old = serde_json::to_value(agent("a")).unwrap();
+        assert!(old.get("sandbox").is_none());
+        let mut new = agent("b");
+        new.sandbox = true;
+        std::fs::write(&path, json!({ "agents": [old, new] }).to_string()).unwrap();
+        let loaded = WorkspaceStore::at(&path).get_agents();
+        assert!(!loaded[0].sandbox && loaded[1].sandbox);
     }
 }

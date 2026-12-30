@@ -147,6 +147,16 @@
   border-radius: var(--radius-sm);
 }
 
+.sandboxBadge {
+  font-size: 9px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-accent);
+  background: var(--color-accent-subtle);
+  border: 1px solid var(--color-border);
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+}
+
 .agentActions {
   display: flex;
   align-items: center;

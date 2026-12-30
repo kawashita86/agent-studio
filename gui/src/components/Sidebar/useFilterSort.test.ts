@@ -36,6 +36,7 @@ describe('getActiveChips', () => {
       statuses: ['running', 'idle'],
       providers: ['claude'],
       yolo: true,
+      sandbox: null,
       manager: null,
       ageDays: 1,
     })

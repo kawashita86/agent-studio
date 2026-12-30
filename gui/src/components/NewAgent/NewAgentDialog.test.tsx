@@ -277,4 +277,63 @@ describe('NewAgentDialog', () => {
       expect(onSubmit).toHaveBeenCalled()
     })
   })
+
+  describe('permissions', () => {
+    const open = (onSubmit = vi.fn(), globalYolo = false, defaultProvider: 'claude' | 'codex' | 'opencode' = 'claude') => {
+      render(
+        <NewAgentDialog
+          defaultProvider={defaultProvider}
+          defaultModel="sonnet"
+          defaultProjectDir="/p"
+          globalYolo={globalYolo}
+          onSubmit={onSubmit}
+          onClose={() => undefined}
+        />
+      )
+      return onSubmit
+    }
+    const choice = (name: string) => screen.queryByRole('button', { name })
+    const pick = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: /create|start/i }))
+
+    it('asks by default and sends the sandbox when picked', () => {
+      const onSubmit = open()
+      expect(choice('Ask')?.getAttribute('aria-pressed')).toBe('true')
+      pick('Sandbox')
+      expect(screen.getByText(/File tools, hooks and MCP servers are not sandboxed/)).toBeTruthy()
+      submit()
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ yolo: false, sandbox: true }))
+    })
+
+    it('starts on YOLO with global YOLO, without the sandbox', () => {
+      const onSubmit = open(vi.fn(), true)
+      expect(choice('YOLO')?.getAttribute('aria-pressed')).toBe('true')
+      submit()
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ yolo: true, sandbox: undefined }))
+    })
+
+    it('leaves no sandbox choice behind when the provider changes', () => {
+      const onSubmit = open()
+      pick('Sandbox')
+      pick(/Codex/)
+      expect(choice('Sandbox')).toBeNull()
+      expect(choice('Ask')?.getAttribute('aria-pressed')).toBe('true')
+      expect(screen.getByText(/Codex already works in its own sandbox/)).toBeTruthy()
+      submit()
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ yolo: false, sandbox: undefined }))
+    })
+
+    it('says that YOLO does nothing for OpenCode', () => {
+      open(vi.fn(), true, 'opencode')
+      expect(screen.getByText(/YOLO changes nothing for OpenCode/)).toBeTruthy()
+    })
+
+    it('has no sandbox on Windows', () => {
+      const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
+      open()
+      expect(choice('Sandbox')).toBeNull()
+      expect(screen.getByText(/Claude has no sandbox on Windows/)).toBeTruthy()
+      platform.mockRestore()
+    })
+  })
 })

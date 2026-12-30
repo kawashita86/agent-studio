@@ -15,6 +15,8 @@ export interface AgentConfig {
   reasoningEffort?: string
   claudeConfigDir?: string
   yolo: boolean
+  /** Claude runs shell commands in its own sandbox (never together with `yolo`). */
+  sandbox?: boolean
   isManager: boolean
   sessionId: string | null
   initialPrompt: string
@@ -465,6 +467,7 @@ export interface CreateAgentPayload {
   /** Claude profile (`CLAUDE_CONFIG_DIR`) for this agent; `''` = default profile, omitted = project mapping. */
   claudeConfigDir?: string
   yolo: boolean
+  sandbox?: boolean
   initialPrompt: string
   resumeSessionId?: string | null
   isManager?: boolean

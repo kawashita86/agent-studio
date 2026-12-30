@@ -46,6 +46,7 @@ import { McpView } from './components/Mcp/McpView'
 import { nextLayout, normalizeLayout, shortcutTitle } from './components/Overview/layout'
 import { ShortcutsOverlay } from './components/Shortcuts/ShortcutsOverlay'
 import { ConfirmDialog } from './components/shared/ConfirmDialog'
+import { useSandboxCheck } from './components/NewAgent/useSandboxCheck'
 import { useAgentLimit } from './hooks/useAgentLimit'
 import styles from './App.module.css'
 
@@ -161,11 +162,12 @@ export default function App() {
     resizeTerminal,
     broadcastInput
   } = useAgents(persistedUi.selectedAgentId)
+  const sandboxCheck = useSandboxCheck(createAgent)
   const agentLimit = useAgentLimit({
     agents: agentList,
     snapshot: overview.snapshot,
     maxAgents: config.maxAgents,
-    createAgent,
+    createAgent: sandboxCheck.create,
     killAgent,
     updateConfig
   })
@@ -1005,6 +1007,7 @@ export default function App() {
       )}
 
       {agentLimit.dialog}
+      {sandboxCheck.dialog}
 
       {showHeadless && (
         <HeadlessPanel
@@ -1093,7 +1096,7 @@ export default function App() {
             <p>
               This will restart all agents with <code>--dangerously-skip-permissions</code>.
               All agents will be able to execute code, write files, and run commands without
-              asking for permission.
+              asking for permission. Agents that use Claude&apos;s sandbox lose it.
             </p>
             <div className={styles.confirmActions}>
               <button

@@ -97,6 +97,9 @@ pub struct AgentConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_config_dir: Option<String>,
     pub yolo: bool,
+    /// Claude runs shell commands in its own sandbox (never together with `yolo`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
     pub is_manager: bool,
     pub session_id: Option<String>,
     pub initial_prompt: String,
@@ -123,6 +126,7 @@ impl Default for AgentConfig {
             reasoning_effort: None,
             claude_config_dir: None,
             yolo: false,
+            sandbox: false,
             is_manager: false,
             session_id: None,
             initial_prompt: String::new(),
@@ -604,6 +608,9 @@ pub struct CreateAgentPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_config_dir: Option<String>,
     pub yolo: bool,
+    /// Claude outside native Windows only; wins over `yolo`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
     pub initial_prompt: String,
     pub resume_session_id: Option<String>,
     pub is_manager: bool,

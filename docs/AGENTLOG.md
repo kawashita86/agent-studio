@@ -775,3 +775,15 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - `VersionCache::major()` answers 1 when it knows nothing. Where a wrong guess matters (2.x without `--standalone` is
   answered by a shared service that lacks the environment) use `opencode_version::read_major`.
 - A prompt bigger than the pipe buffer: write stdin from its own task and abort it when the child has ended.
+
+## Claude sandbox (2026-12-30)
+
+- Without `sandbox.failIfUnavailable` Claude runs commands unsandboxed, silently, when bubblewrap is missing: always pass it.
+- Pass one `--settings` only (whether two combine is not documented): settings of a new feature go into the status line's file,
+  or inline when there is none. Every path that skips the status line must still send them (`status_line::inline_args`).
+- `AgentManager::restart` only reports a status: after changing a flag of several agents, emit `AgentEvent::Changed`, else the
+  window keeps showing the old flags (global YOLO did).
+- `vi.restoreAllMocks()` in a `gui` test also resets the `vi.fn()` mocks of `window.hydra`: restore your own spy only.
+- `failIfUnavailable` does not see everything: with an AppArmor profile for `/usr/bin/bwrap` like `bwrap-userns-restrict` (Lutris and
+  umu-launcher install copies on Ubuntu) bubblewrap starts, Claude too, and then every command fails with `apply-seccomp: ...
+  nested userns is capability-restricted`. So the app tries a nested user namespace itself before a sandboxed agent starts.

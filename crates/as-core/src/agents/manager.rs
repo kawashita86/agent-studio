@@ -45,6 +45,7 @@ use super::pty::{NativePtyBackend, PtyBackend, PtyControl, PtySpawnRequest};
 use super::reported::codex::{self, CodexTitle};
 use super::reported::opencode::{self, OpencodeStatus, Report, StatusFile};
 use super::reported::{LiveReport, ReportedStatus};
+use super::sandbox::{self, SandboxHost};
 use super::shell::{Os, ShellConfig, SpawnSpec, wrap_with_shell_current};
 use super::startup::{
     GateState, Screen, ShownModel, StartupOptions, TitleGate, TrustGate, shown_model,
@@ -61,7 +62,7 @@ use crate::types::{
     AgentConfig, AgentState, AgentStatus, CreateAgentPayload, MAX_CONCURRENT_AGENTS_HARD_LIMIT,
     ModelId, ProviderId, WorkMode,
 };
-use crate::usage::status_line::ClaudeStatusLine;
+use crate::usage::status_line::{ClaudeStatusLine, inline_args};
 use crate::workspace::PersistedWorkspaceAgent;
 
 mod setup_run;
@@ -145,6 +146,9 @@ pub enum ManagerError {
     MaxAgents,
     #[error("could not create the worktree: {0}")]
     Worktree(#[from] crate::git::GitError),
+    /// The sandbox was asked for and cannot work on this machine.
+    #[error("{0}")]
+    Sandbox(String),
 }
 
 /// Why [`AgentManager::answer_permission`] wrote nothing.
@@ -312,6 +316,7 @@ pub struct ManagerOptions {
     pub kill_grace: Duration,
     pub discovery: DiscoverySchedule,
     pub startup: StartupOptions,
+    pub sandbox_host: SandboxHost,
 }
 
 impl Default for ManagerOptions {
@@ -323,6 +328,7 @@ impl Default for ManagerOptions {
             kill_grace: GRACEFUL_KILL_TIMEOUT,
             discovery: DiscoverySchedule::default(),
             startup: StartupOptions::default(),
+            sandbox_host: SandboxHost::default(),
         }
     }
 }
@@ -615,6 +621,7 @@ struct Shared {
     kill_grace: Duration,
     discovery: DiscoverySchedule,
     startup: StartupOptions,
+    sandbox_host: SandboxHost,
     next_run_id: AtomicU64,
     shutdown: AtomicBool,
 }
@@ -952,6 +959,14 @@ impl Shared {
         overrides.insert("FORCE_COLOR".into(), Some("1".into()));
         overrides.extend(worktree_env);
         let mut env = build_agent_env_from_process(&overrides);
+        if m.state.sandbox
+            && let Err(missing) = self.sandbox_host.check(&env)
+        {
+            self.print(m, format!("{missing}\r\n"));
+            m.state.ended_at = Some(now_iso());
+            self.update_status(m, AgentStatus::Errored);
+            return SpawnOutcome::Errored;
+        }
         let reporter = match m.state.provider {
             ProviderId::Codex => Reporter::Codex(CodexTitle::default()),
             ProviderId::Opencode => {
@@ -970,20 +985,28 @@ impl Shared {
             Some(spec) => (spec.cmd, spec.args),
             None => {
                 let mut args = provider.build_args(&m.state, opencode_major);
-                if m.state.provider == ProviderId::Claude
-                    && let Some(status_line) = &status_line
-                {
-                    // The profile Claude Code will read, from the environment it is about to get.
-                    let config_dir = env
-                        .get("CLAUDE_CONFIG_DIR")
-                        .filter(|d| !d.is_empty())
-                        .map_or_else(|| status_line.home().join(".claude"), Into::into);
-                    args.extend(status_line.spawn_args(
-                        &id,
-                        &m.state.project_dir,
-                        &config_dir,
-                        &env,
-                    ));
+                if m.state.provider == ProviderId::Claude {
+                    let extra = if m.state.sandbox {
+                        sandbox::settings()
+                    } else {
+                        Default::default()
+                    };
+                    if let Some(status_line) = &status_line {
+                        // The profile Claude Code will read, from the environment it is about to get.
+                        let config_dir = env
+                            .get("CLAUDE_CONFIG_DIR")
+                            .filter(|d| !d.is_empty())
+                            .map_or_else(|| status_line.home().join(".claude"), Into::into);
+                        args.extend(status_line.spawn_args(
+                            &id,
+                            &m.state.project_dir,
+                            &config_dir,
+                            &env,
+                            &extra,
+                        ));
+                    } else {
+                        args.extend(inline_args(&extra));
+                    }
                 }
                 let raw = SpawnSpec {
                     cmd: provider_path.unwrap_or_else(|| provider.command.to_string()),
@@ -2288,6 +2311,7 @@ impl AgentManager {
             kill_grace: options.kill_grace,
             discovery: options.discovery,
             startup: options.startup,
+            sandbox_host: options.sandbox_host,
             next_run_id: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
         });
@@ -2395,6 +2419,18 @@ impl AgentManager {
         let mut main_checkout = None;
         let mut notice = String::new();
         let mut setup = None;
+        let (yolo, sandbox) =
+            self.shared
+                .sandbox_host
+                .permissions(payload.provider, payload.yolo, payload.sandbox);
+        if sandbox {
+            // Before anything is made; a restart checks again at its spawn.
+            let overrides = self.shared.inner.lock().env_overrides.clone();
+            self.shared
+                .sandbox_host
+                .check(&build_agent_env_from_process(&overrides))
+                .map_err(ManagerError::Sandbox)?;
+        }
         if payload.work_mode == WorkMode::Worktree && !payload.project_dir.is_empty() {
             if self.shared.inner.lock().count_active(None) >= MAX_CONCURRENT_AGENTS_HARD_LIMIT {
                 return Err(ManagerError::MaxAgents);
@@ -2440,7 +2476,8 @@ impl AgentManager {
                 model: payload.model,
                 reasoning_effort: payload.reasoning_effort,
                 claude_config_dir: payload.claude_config_dir,
-                yolo: payload.yolo,
+                yolo,
+                sandbox,
                 is_manager: payload.is_manager,
                 session_id: payload.resume_session_id,
                 initial_prompt: payload.initial_prompt.clone(),
@@ -2589,6 +2626,7 @@ impl AgentManager {
             let idx = inner.idx(id)?;
             let m = &mut inner.agents[idx];
             m.state.yolo = yolo;
+            m.state.sandbox &= !yolo;
             // The CLI has not started: it reads the flag when the setup is over.
             if m.run.as_ref().is_some_and(|r| r.setup) {
                 self.shared.emit_status(m);
@@ -2608,9 +2646,13 @@ impl AgentManager {
             .iter()
             .map(|m| m.state.id.clone())
             .collect();
-        ids.iter()
+        let agents = ids
+            .iter()
             .filter_map(|id| self.toggle_yolo(id, yolo))
-            .collect()
+            .collect();
+        // A restart only reports the status: clients read `yolo` and `sandbox` again.
+        self.shared.emit(AgentEvent::Changed);
+        agents
     }
 
     /// Rename; for a running Claude agent also types `/rename <name>`. Empty names are ignored.
@@ -3095,6 +3137,11 @@ impl AgentManager {
             } else {
                 p.created_at.clone()
             };
+            let (yolo, sandbox) = self.shared.sandbox_host.permissions(
+                p.provider.unwrap_or(ProviderId::Claude),
+                p.yolo,
+                p.sandbox,
+            );
             let state = AgentState {
                 config: AgentConfig {
                     id: inner.unique_id(&p.id),
@@ -3103,7 +3150,8 @@ impl AgentManager {
                     provider: p.provider.unwrap_or(ProviderId::Claude),
                     model: p.model.clone(),
                     reasoning_effort: None,
-                    yolo: p.yolo,
+                    yolo,
+                    sandbox,
                     is_manager: p.is_manager.unwrap_or(false),
                     session_id: p.session_id.clone(),
                     initial_prompt: String::new(),
@@ -3189,6 +3237,7 @@ impl AgentManager {
                     model: default_model.to_string(),
                     reasoning_effort: None,
                     yolo: false,
+                    sandbox: false,
                     is_manager: false,
                     session_id: Some(session.session_id.clone()),
                     initial_prompt: String::new(),
@@ -3241,6 +3290,7 @@ impl AgentManager {
                 provider: Some(m.state.provider),
                 model: m.state.model.clone(),
                 yolo: m.state.yolo,
+                sandbox: m.state.sandbox,
                 is_manager: Some(m.state.is_manager),
                 session_id: m.state.session_id.clone(),
                 created_at: m.state.created_at.clone(),
@@ -3342,6 +3392,7 @@ mod tests {
     use crate::agents::fake_pty::{FakePty, FakePtyBackend};
     use pretty_assertions::assert_eq;
 
+    mod sandbox;
     mod worktree_setup;
 
     type ProfileCalls = Vec<(String, Option<String>, Option<String>)>;
@@ -3449,6 +3500,7 @@ mod tests {
             provider: None,
             model: "sonnet".into(),
             yolo: false,
+            sandbox: false,
             is_manager: None,
             session_id: Some(session.into()),
             created_at: "2026-01-01T00:00:00.000Z".into(),

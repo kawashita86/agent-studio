@@ -43,6 +43,9 @@ pub struct CreateAgentParams {
     /// Skip all permission prompts
     #[serde(default)]
     pub yolo: bool,
+    /// Claude only, not on Windows: run shell commands in Claude's sandbox without asking and accept edits in the project. Wins over yolo
+    #[serde(default)]
+    pub sandbox: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, schemars::JsonSchema)]
@@ -167,6 +170,7 @@ impl StudioTools {
                     "projectDir": a.project_dir,
                     "isManager": a.is_manager,
                     "yolo": a.yolo,
+                    "sandbox": a.sandbox,
                     "sessionId": a.session_id,
                 })
             })
@@ -220,6 +224,7 @@ impl StudioTools {
             model: p.model,
             reasoning_effort: p.reasoning_effort.filter(|e| !e.is_empty()),
             yolo: p.yolo,
+            sandbox: p.sandbox,
             initial_prompt: p.initial_prompt,
             // A manager cannot create managers.
             is_manager: false,
@@ -233,6 +238,8 @@ impl StudioTools {
                     "name": state.name,
                     "status": state.status,
                     "projectDir": state.project_dir,
+                    "yolo": state.yolo,
+                    "sandbox": state.sandbox,
                 }))
                 .unwrap_or_default()
             )),

@@ -14,6 +14,8 @@ const PROVIDER_ICONS: Record<ProviderId, string> = { claude: claudeIcon, codex: 
 import styles from './NewAgentDialog.module.css'
 import { WorktreeOptions } from './WorktreeOptions'
 import { useWorktreeOptions } from './useWorktreeOptions'
+import { PermissionsField, permissionChoices, type Permissions } from './PermissionsField'
+import { detectUiPlatform } from '../../lib/editorUtils'
 
 const PROVIDERS: ProviderId[] = ['claude', 'codex', 'opencode']
 
@@ -47,7 +49,11 @@ export function NewAgentDialog({
   const [customModel, setCustomModel] = useState('')
   const [useCustomModel, setUseCustomModel] = useState(false)
   const [reasoningEffort, setReasoningEffort] = useState('')
-  const [yolo, setYolo] = useState(globalYolo)
+  const [pickedPermissions, setPermissions] = useState<Permissions>(globalYolo ? 'yolo' : 'ask')
+  // The daemon runs on this machine.
+  const windows = detectUiPlatform() === 'win32'
+  // A provider without the picked choice shows, and gets, Ask.
+  const permissions = permissionChoices(provider, windows).includes(pickedPermissions) ? pickedPermissions : 'ask'
   const [initialPrompt, setInitialPrompt] = useState('')
   const [isManager, setIsManager] = useState(false)
   const [workMode, setWorkMode] = useState<WorkMode>('local')
@@ -165,7 +171,8 @@ export function NewAgentDialog({
       reasoningEffort: provider === 'codex' && reasoningEffort ? reasoningEffort : undefined,
       // A resumed session always runs in the profile that owns it (the daemon decides), so no override then.
       claudeConfigDir: showProfilePicker && !resumeExisting ? claudeProfile : undefined,
-      yolo,
+      yolo: permissions === 'yolo',
+      sandbox: permissions === 'sandbox' ? true : undefined,
       initialPrompt: initialPrompt.trim(),
       resumeSessionId: resumeExisting ? selectedSessionId : null,
       isManager,
@@ -534,23 +541,7 @@ export function NewAgentDialog({
             </div>
           )}
 
-          {/* YOLO */}
-          <div className={styles.field}>
-            <label className={styles.checkboxLabel}>
-              <input
-                type="checkbox"
-                checked={yolo}
-                onChange={(e) => setYolo(e.target.checked)}
-                className={styles.checkbox}
-              />
-              <span className={yolo ? styles.yoloText : ''}>
-                YOLO Mode
-              </span>
-              <span className={styles.hint}>
-                Skip all permission prompts
-              </span>
-            </label>
-          </div>
+          <PermissionsField provider={provider} windows={windows} value={permissions} onChange={setPermissions} />
 
           {/* Manager Agent */}
           <div className={styles.field}>

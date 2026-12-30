@@ -12,6 +12,7 @@ pub mod output;
 pub mod providers;
 pub mod pty;
 pub mod reported;
+pub mod sandbox;
 pub mod shell;
 pub mod startup;
 pub mod submit;

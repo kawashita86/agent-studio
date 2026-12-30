@@ -135,8 +135,8 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     logs takes ~20 s in a debug build and is shown as "Indexing usage... 40 %".
   * *Plan limits*: Claude's come from Claude Code's **status line** (`usage::status_line`), the only documented source; no token is
     read and no request is made. `spawn_locked` gives every interactive Claude agent `--settings
-    <data>/claude-status/<agentId>.settings.json`, a file holding only `statusLine` (headless runs are unchanged; any failure just
-    leaves it out). Its command saves the JSON Claude Code pipes in to `claude-status/<account key>/<agentId>.json`. The account
+    <data>/claude-status/<agentId>.settings.json`, a file holding `statusLine` and, for a sandboxed agent, `sandbox` (headless runs
+    are unchanged; any failure just leaves the status line out, see *Sandbox*). Its command saves the JSON Claude Code pipes in to `claude-status/<account key>/<agentId>.json`. The account
     key is a hash of `oauthAccount.accountUuid` + `organizationUuid` of the profile's `.claude.json` (of the config dir when
     missing), taken at spawn, so another sign-in starts with its own figures; the plan label comes from `organizationType` and the
     rate-limit tier. Because `--settings` hides the user's status line, the effective one is resolved first (project
@@ -427,6 +427,18 @@ The MCP view's health check (only while that view is open, or on "Test") connect
 the agent CLIs would (`rmcp` client: stdio servers are started with the configured command and environment, HTTP servers are reached
 with the configured headers), and runs `claude mcp list` per Claude profile. It never starts a server the user has not accepted
 (Claude project servers pending or rejected, Codex/OpenCode project stdio servers) unless "Test" is pressed on that server.
+
+## Sandbox
+
+`AgentConfig.sandbox` (`as_core::agents::sandbox`) is the step between asking and YOLO, for Claude outside native Windows; the
+daemon clears it otherwise. It excludes `yolo`: when both are asked the sandbox wins, and turning YOLO on (also globally) turns
+the sandbox off. The CLI gets `--permission-mode acceptEdits` and `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,
+"failIfUnavailable":true}}`. There is exactly one `--settings`: the status line's file, or the JSON inline when the agent has no
+such file (user's own rules, no service, write failure). It never starts without the sandbox: on Linux `bwrap` and `socat` must
+be on the agent's `PATH` and a trial run must be able to nest a user namespace (AppArmor can forbid it; checked before the
+worktree is made and at every spawn until it passed once), and `failIfUnavailable` makes Claude
+exit, with its message in the terminal and the agent `errored`, when the sandbox fails for another reason. It covers shell
+commands only, not Claude's file tools, hooks or MCP servers, and headless runs do not use it. Codex keeps its own sandbox.
 
 ## Startup dialogs and first prompts
 
