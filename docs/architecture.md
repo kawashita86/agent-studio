@@ -396,6 +396,9 @@ with the configured headers), and runs `claude mcp list` per Claude profile. It 
   or a box edge); if none is recognised 20 s later, the app goes on. Without a title, Claude is ready when the replayed screen, 20 s
   after something was drawn, shows no question. Codex never is: its screen looks ready long before it asks about the sandbox.
   After 60 s without a title it "needs you", and an Enter in the terminal then says that it is ready (titles switched off).
+  An empty title takes Codex's earlier one back: it is closing.
+* **Claude's auto-mode question** ("Make auto mode your default permission mode?", "Yes" preselected) is over once the replayed
+  screen no longer shows it, because Esc and any letter close it too.
 * **OpenCode's model**: its first input waits until the model line shows the chosen model (20 s at most when the name is unclear).
   While it shows its own hosted service instead, nothing is sent and the agent "needs you"; Enter in the terminal overrules.
 * **Typing** (`Shared::submit`, all messages and `/rename`): look at the screen, type, wait until the text shows, look again,

@@ -736,3 +736,10 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
 - Never press Enter for text that was not seen. A queued Enter answers the next question the CLI asks.
 - A slow Claude asks about trust after it looks ready by time. Wait for its input box before typing.
 - After a permission question is answered, a slow CLI needs a moment before it takes text.
+
+## Sixth Windows test (2026-12-30)
+
+- Claude 2.1.358 asks at the start whether auto mode shall be the default, with "Yes" preselected. An Enter there switches off the
+  permission questions. New CLI versions bring new questions: add them to `startup::PHRASES`.
+- A user can quit inside the CLI, without Stop. An empty window title tells that Codex is closing.
+- Open: a very slow Codex sometimes gets the first of two waiting messages twice after a denied permission. The app writes it once.

@@ -624,3 +624,43 @@ fn an_unknown_layout_only_costs_time() {
     assert_eq!(g.poll(22_499, &options), GateState::Wait);
     assert_eq!(g.poll(22_500, &options), GateState::Proceed);
 }
+
+#[test]
+fn claudes_auto_mode_question_holds_until_it_left_the_screen() {
+    const ASKS: &str = "Make auto mode your default permission mode?\r\n\u{276f} Yes, set auto mode as my default permission mode\r\n  No, keep manual mode\r\n enter to confirm \u{b7} esc to decline";
+    let mut g = TrustGate::new(0);
+    g.expect_startup();
+    g.on_output(MAIN_UI.as_bytes(), 100);
+    g.on_output(ASKS.as_bytes(), 1_000);
+    assert!(g.holding());
+    let report = g.waiting_on().expect("asks").report();
+    assert_eq!(
+        report.waiting_text.as_deref(),
+        Some("Make auto mode the default?")
+    );
+    assert_eq!(g.poll(60_000, &opts()), GateState::Wait);
+    // Esc or a letter closes it: only the screen tells.
+    g.on_user_input(b"\x1b", 60_000);
+    assert!(g.screen_check_due(60_100, &opts()));
+    g.on_screen(ASKS, 60_100, &opts());
+    assert!(g.holding());
+    g.on_screen("\u{2500}\u{2500}\u{2500}\n\u{276f} \n", 61_200, &opts());
+    assert_eq!(g.poll(61_300, &opts()), GateState::Wait);
+    assert_eq!(g.poll(62_700, &opts()), GateState::Proceed);
+}
+
+#[test]
+fn a_codex_that_takes_its_title_back_is_closing() {
+    let mut g = TrustGate::codex(0);
+    g.expect_startup();
+    g.on_output(&title("px1"), 100);
+    g.on_output(SANDBOX_PROMPT.as_bytes(), 1_000);
+    // The user chooses "Quit".
+    g.on_user_input(b"\r", 90_000);
+    g.on_output(CODEX_UI.as_bytes(), 90_100);
+    g.on_output(&title(""), 90_200);
+    assert_eq!(g.poll(95_000, &opts()), GateState::Wait);
+    // A new title says that it is ready after all.
+    g.on_output(&title("px1"), 96_000);
+    assert_eq!(g.poll(120_000, &opts()), GateState::Proceed);
+}

@@ -57,6 +57,8 @@ pub enum DialogKind {
     McpApproval,
     ApiKey,
     BypassMode,
+    /// Claude: make auto mode the default? Esc and any letter close it too.
+    AutoMode,
     Sandbox,
     /// Its setup failed: try again, do without, or quit.
     SandboxFailed,
@@ -71,6 +73,14 @@ pub enum Screen {
 }
 
 impl Screen {
+    /// Is it over once the replayed screen no longer shows it?
+    fn ends_by_itself(self) -> bool {
+        matches!(
+            self,
+            Screen::Progress | Screen::Dialog(DialogKind::AutoMode)
+        )
+    }
+
     /// What a Codex without a title shows, see [`TrustGate::starting_slowly`].
     pub fn slow_start_report() -> ReportedStatus {
         ReportedStatus {
@@ -87,6 +97,7 @@ impl Screen {
         let text = match self {
             Screen::Progress => return ReportedStatus::plain(OverviewStatus::Working),
             Screen::Dialog(DialogKind::FolderTrust) => "Trust this folder?",
+            Screen::Dialog(DialogKind::AutoMode) => "Make auto mode the default?",
             Screen::Dialog(_) => "Answer the question in the terminal",
         };
         ReportedStatus {
@@ -99,8 +110,10 @@ impl Screen {
 
 /// Phrases of the screens, compared after removing everything but letters and digits (the terminal
 /// UI may position words with cursor moves instead of spaces).
-const PHRASES: [(&str, Screen); 21] = {
-    use DialogKind::{ApiKey, BypassMode, FolderTrust, McpApproval, Sandbox, SandboxFailed};
+const PHRASES: [(&str, Screen); 23] = {
+    use DialogKind::{
+        ApiKey, AutoMode, BypassMode, FolderTrust, McpApproval, Sandbox, SandboxFailed,
+    };
     use Screen::{Dialog, Progress};
     [
         ("trustthisfolder", Dialog(FolderTrust)),
@@ -119,6 +132,8 @@ const PHRASES: [(&str, Screen); 21] = {
         // Not just "bypasspermissions": the footer of a bypass-mode session says that.
         ("runninginbypasspermissionsmode", Dialog(BypassMode)),
         ("yesiaccept", Dialog(BypassMode)),
+        ("makeautomodeyourdefaultpermissionmode", Dialog(AutoMode)),
+        ("yessetautomodeasmydefault", Dialog(AutoMode)),
         ("setupdefaultsandbox", Dialog(Sandbox)),
         ("usenonadminsandbox", Dialog(Sandbox)),
         ("setupyoursandboxwithadministrator", Dialog(SandboxFailed)),
@@ -411,10 +426,12 @@ impl TrustGate {
     }
 
     pub fn codex(now_ms: u64) -> Self {
-        Self {
+        let mut gate = Self {
             codex: true,
             ..Self::new(now_ms)
-        }
+        };
+        gate.title.clears = true;
+        gate
     }
 
     /// There is startup input: [`Self::close`] is called once it is submitted.
@@ -490,7 +507,7 @@ impl TrustGate {
         if self.closed {
             return false;
         }
-        let progress = self.holding() && self.seen == Some(Screen::Progress);
+        let progress = self.holding() && self.seen.is_some_and(Screen::ends_by_itself);
         let untitled = !self.holding()
             && self.title.seen_at.is_none()
             && self.untitled_since().is_some_and(|at| {
@@ -543,9 +560,9 @@ impl TrustGate {
                     self.tail.clear();
                 }
             }
-            // The progress screen is gone. A dialog goes only with an answer.
+            // Gone. Any other dialog goes only with an answer.
             None => {
-                if self.holding() && self.seen == Some(Screen::Progress) {
+                if self.holding() && self.seen.is_some_and(Screen::ends_by_itself) {
                     self.cleared_at = Some(now_ms);
                 }
             }
@@ -747,6 +764,8 @@ pub struct TitleGate {
     started_ms: u64,
     parser: TitleParser,
     accepts: fn(&str) -> bool,
+    /// An empty title takes the earlier one back.
+    clears: bool,
     seen_at: Option<u64>,
     /// Output until something visible was drawn.
     drawn: Vec<u8>,
@@ -767,18 +786,26 @@ impl TitleGate {
             started_ms: now_ms,
             parser: TitleParser::default(),
             accepts,
+            clears: false,
             seen_at: None,
             drawn: Vec::new(),
             visible_at: None,
         }
     }
 
-    /// Returns whether `data` set a title of the CLI.
+    /// Returns whether `data` set a title of the CLI. An empty one after it: Codex is closing.
     pub fn on_output(&mut self, data: &[u8], now_ms: u64) -> bool {
         let accepts = self.accepts;
         let mut titled = false;
-        self.parser.feed(data, &mut |t| titled |= accepts(&t));
-        if titled {
+        let mut closing = false;
+        self.parser.feed(data, &mut |t| {
+            titled |= accepts(&t);
+            closing = t.trim().is_empty();
+        });
+        if closing && self.clears {
+            self.seen_at = None;
+            titled = false;
+        } else if titled {
             self.seen_at.get_or_insert(now_ms);
         }
         if self.visible_at.is_none() {
