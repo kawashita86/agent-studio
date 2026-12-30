@@ -1197,3 +1197,81 @@ async fn update_check_state_event_and_toggle() {
     assert_eq!(state.status, as_core::updates::CheckStatus::Available);
     h.stop.cancel();
 }
+
+#[tokio::test]
+async fn the_setup_command_is_saved_per_main_checkout_and_run_in_a_new_worktree() {
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["-c", "commit.gpgsign=false"])
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !git(&["init", "-q"]) || !git(&["commit", "-q", "--allow-empty", "-m", "init"]) {
+        eprintln!("skipped: git is not usable");
+        return;
+    }
+    std::fs::create_dir(repo.path().join("sub")).unwrap();
+    let h = start().await;
+    let client = DaemonClient::connect(&h.paths).await.unwrap();
+    let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
+    let get = |dir: String| async {
+        match client.request(Request::GetWorktreeSetup { dir }).await {
+            Ok(Response::WorktreeSetup(info)) => info,
+            other => panic!("{other:?}"),
+        }
+    };
+    let set = |project_dir: String, command: &str| {
+        let request = Request::SetWorktreeSetup {
+            project_dir,
+            command: command.into(),
+        };
+        async {
+            match client.request(request).await {
+                Ok(Response::Config(c)) => Ok(c.worktree_setup_by_project),
+                other => Err(format!("{other:?}")),
+            }
+        }
+    };
+
+    assert_eq!(get(text(h.paths.root())).await, None);
+    assert!(set(text(h.paths.root()), "npm ci").await.is_err());
+    // A subfolder is saved for its repository.
+    let saved = set(text(&repo.path().join("sub")), "  npm ci ")
+        .await
+        .unwrap();
+    assert_eq!(saved.values().collect::<Vec<_>>(), ["npm ci"]);
+    assert!(
+        std::fs::read_to_string(h.paths.config_file())
+            .unwrap()
+            .contains("worktreeSetupByProject")
+    );
+    let info = get(text(repo.path())).await.unwrap();
+    assert_eq!(info.command, "npm ci");
+    assert!(info.branch.is_some());
+
+    let agent = client
+        .create_agent(CreateAgentPayload {
+            project_dir: text(repo.path()),
+            work_mode: as_core::WorkMode::Worktree,
+            ..payload()
+        })
+        .await
+        .unwrap();
+    assert_eq!(agent.status, AgentStatus::Starting);
+    assert!(h.backend.env_of(0).contains_key("AGENT_STUDIO_PORT"));
+
+    assert!(set(text(repo.path()), " ").await.unwrap().is_empty());
+
+    exit_on_terminate(&h.backend);
+    h.stop.cancel();
+    tokio::time::timeout(Duration::from_secs(8), h.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}

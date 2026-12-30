@@ -12,6 +12,10 @@ import opencodeIcon from '../../assets/icons/opencode.svg'
 
 const PROVIDER_ICONS: Record<ProviderId, string> = { claude: claudeIcon, codex: codexIcon, opencode: opencodeIcon }
 import styles from './NewAgentDialog.module.css'
+import { WorktreeOptions } from './WorktreeOptions'
+import { useWorktreeOptions } from './useWorktreeOptions'
+import { PermissionsField, permissionChoices, type Permissions } from './PermissionsField'
+import { detectUiPlatform } from '../../lib/editorUtils'
 
 const PROVIDERS: ProviderId[] = ['claude', 'codex', 'opencode']
 
@@ -45,7 +49,11 @@ export function NewAgentDialog({
   const [customModel, setCustomModel] = useState('')
   const [useCustomModel, setUseCustomModel] = useState(false)
   const [reasoningEffort, setReasoningEffort] = useState('')
-  const [yolo, setYolo] = useState(globalYolo)
+  const [pickedPermissions, setPermissions] = useState<Permissions>(globalYolo ? 'yolo' : 'ask')
+  // The daemon runs on this machine.
+  const windows = detectUiPlatform() === 'win32'
+  // A provider without the picked choice shows, and gets, Ask.
+  const permissions = permissionChoices(provider, windows).includes(pickedPermissions) ? pickedPermissions : 'ask'
   const [initialPrompt, setInitialPrompt] = useState('')
   const [isManager, setIsManager] = useState(false)
   const [workMode, setWorkMode] = useState<WorkMode>('local')
@@ -146,15 +154,16 @@ export function NewAgentDialog({
   }, [codexReasoningOptions, provider, reasoningEffort])
 
   const effectiveModel = useCustomModel ? customModel.trim() : model
+  const worktree = useWorktreeOptions(projectDir.trim(), workMode === 'worktree' && !isManager)
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!isManager && !projectDir.trim()) return
     if (resumeExisting && !selectedSessionId) return
-    if (!effectiveModel) return
+    if (!effectiveModel || worktree.saving) return
 
     setSubmitError(null)
-    const submitted = onSubmit({
+    const payload: CreateAgentPayload = {
       name: name.trim(),
       projectDir: isManager ? '' : projectDir.trim(),
       provider,
@@ -162,13 +171,20 @@ export function NewAgentDialog({
       reasoningEffort: provider === 'codex' && reasoningEffort ? reasoningEffort : undefined,
       // A resumed session always runs in the profile that owns it (the daemon decides), so no override then.
       claudeConfigDir: showProfilePicker && !resumeExisting ? claudeProfile : undefined,
-      yolo,
+      yolo: permissions === 'yolo',
+      sandbox: permissions === 'sandbox' ? true : undefined,
       initialPrompt: initialPrompt.trim(),
       resumeSessionId: resumeExisting ? selectedSessionId : null,
       isManager,
-      workMode
-    })
-    void Promise.resolve(submitted).catch((err: unknown) => setSubmitError(err instanceof Error ? err.message : String(err)))
+      workMode,
+      worktreeBase: worktree.base || undefined
+    }
+    const fail = (err: unknown): void => setSubmitError(err instanceof Error ? err.message : String(err))
+    const create = (): void => void Promise.resolve(onSubmit(payload)).catch(fail)
+    // The command is saved first: the daemon runs the saved one.
+    const saved = worktree.save()
+    if (saved) void saved.then(create, fail)
+    else create()
   }
 
   const handleBrowse = async () => {
@@ -421,6 +437,8 @@ export function NewAgentDialog({
             </div>
           )}
 
+          <WorktreeOptions options={worktree} />
+
           {/* Provider */}
           <div className={styles.field}>
             <label className={styles.label}>Provider</label>
@@ -523,23 +541,7 @@ export function NewAgentDialog({
             </div>
           )}
 
-          {/* YOLO */}
-          <div className={styles.field}>
-            <label className={styles.checkboxLabel}>
-              <input
-                type="checkbox"
-                checked={yolo}
-                onChange={(e) => setYolo(e.target.checked)}
-                className={styles.checkbox}
-              />
-              <span className={yolo ? styles.yoloText : ''}>
-                YOLO Mode
-              </span>
-              <span className={styles.hint}>
-                Skip all permission prompts
-              </span>
-            </label>
-          </div>
+          <PermissionsField provider={provider} windows={windows} value={permissions} onChange={setPermissions} />
 
           {/* Manager Agent */}
           <div className={styles.field}>
@@ -677,7 +679,7 @@ export function NewAgentDialog({
           <button
             className={styles.submitBtn}
             type="submit"
-            disabled={(!isManager && !projectDir.trim()) || (resumeExisting && !selectedSessionId) || !effectiveModel}
+            disabled={(!isManager && !projectDir.trim()) || (resumeExisting && !selectedSessionId) || !effectiveModel || worktree.saving}
           >
             Create Agent
           </button>

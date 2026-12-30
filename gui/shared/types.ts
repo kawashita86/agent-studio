@@ -15,6 +15,8 @@ export interface AgentConfig {
   reasoningEffort?: string
   claudeConfigDir?: string
   yolo: boolean
+  /** Claude runs shell commands in its own sandbox (never together with `yolo`). */
+  sandbox?: boolean
   isManager: boolean
   sessionId: string | null
   initialPrompt: string
@@ -22,6 +24,10 @@ export interface AgentConfig {
   workMode: WorkMode
   worktreePath: string | null
   worktreeBranch: string | null
+  /** First of the worktree agent's ten ports; absent for local agents and older daemons. */
+  worktreePort?: number
+  /** Main checkout of the worktree's repository. */
+  worktreeRoot?: string
 }
 
 export interface AgentState extends AgentConfig {
@@ -203,6 +209,9 @@ export interface AppConfig {
    * inherit; the longest matching path wins. `''` forces the default profile.
    */
   claudeProfileByProject: Record<string, string>
+  // ── Worktrees ────────────────────────────────────────────────────────────
+  /** Command run in a new worktree before its agent, per main checkout. */
+  worktreeSetupByProject: Record<string, string>
   // ── Usage & limits ───────────────────────────────────────────────────────
   usage: UsageSettings
 }
@@ -254,6 +263,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   gitPanelDisplayMode: 'overlay',
   editorPanelDisplayMode: 'overlay',
   claudeProfileByProject: {},
+  worktreeSetupByProject: {},
   usage: { ...DEFAULT_USAGE_SETTINGS }
 }
 
@@ -457,10 +467,21 @@ export interface CreateAgentPayload {
   /** Claude profile (`CLAUDE_CONFIG_DIR`) for this agent; `''` = default profile, omitted = project mapping. */
   claudeConfigDir?: string
   yolo: boolean
+  sandbox?: boolean
   initialPrompt: string
   resumeSessionId?: string | null
   isManager?: boolean
   workMode?: WorkMode
+  /** Worktree mode: start the new branch from this one instead of the current one. */
+  worktreeBase?: string
+}
+
+/** What the daemon tells about a git folder for a new worktree. */
+export interface WorktreeSetupInfo {
+  /** Saved setup command of the project; `''` when there is none. */
+  command: string
+  /** Current branch of the folder; `null` when detached. */
+  branch: string | null
 }
 
 export interface AgentOutputPayload {

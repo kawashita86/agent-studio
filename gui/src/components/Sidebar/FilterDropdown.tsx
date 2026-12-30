@@ -62,7 +62,7 @@ export function FilterDropdown({ filter, onChange, onClear, hasActive }: FilterD
     onChange({ ...filter, providers: next })
   }
 
-  const toggleFlag = (flag: 'yolo' | 'manager') => {
+  const toggleFlag = (flag: 'yolo' | 'sandbox' | 'manager') => {
     onChange({ ...filter, [flag]: filter[flag] === true ? null : true })
   }
 
@@ -119,7 +119,7 @@ export function FilterDropdown({ filter, onChange, onClear, hasActive }: FilterD
 
           <div className={styles.divider} />
           <div className={styles.sectionLabel}>FLAGS</div>
-          {(['yolo', 'manager'] as const).map((flag) => {
+          {(['yolo', 'sandbox', 'manager'] as const).map((flag) => {
             const checked = filter[flag] === true
             return (
               <button
@@ -130,7 +130,7 @@ export function FilterDropdown({ filter, onChange, onClear, hasActive }: FilterD
                 <span className={`${styles.checkbox} ${checked ? styles.checkboxChecked : ''}`}>
                   {checked ? '✓' : ''}
                 </span>
-                {flag === 'yolo' ? 'Yolo' : 'Manager'}
+                {{ yolo: 'Yolo', sandbox: 'Sandbox', manager: 'Manager' }[flag]}
               </button>
             )
           })}

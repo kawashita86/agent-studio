@@ -154,6 +154,13 @@ impl Daemon {
                 config.get().claude_profile_by_project
             }));
         }
+        {
+            // Looked up by main checkout, so that agents created over MCP run it too.
+            let config = config.clone();
+            manager.set_worktree_setup_resolver(move |main| {
+                config.get().worktree_setup_by_project.get(main).cloned()
+            });
+        }
         let headless =
             HeadlessOrchestrator::with_override(paths.headless_dir(), options.headless_override);
         {

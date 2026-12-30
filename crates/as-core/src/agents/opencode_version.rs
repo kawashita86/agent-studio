@@ -61,7 +61,7 @@ impl VersionCache {
         if self.0.lock().as_ref().is_some_and(|(s, _)| *s == stamp) {
             return;
         }
-        if let Some(version) = run_version(program, env, VERSION_TIMEOUT) {
+        if let Some(version) = run_version(program, env, None, VERSION_TIMEOUT) {
             let major = opencode_major(&version).unwrap_or(1);
             tracing::info!(%version, major, "OpenCode version");
             *self.0.lock() = Some((stamp, major));
@@ -69,8 +69,23 @@ impl VersionCache {
     }
 }
 
-fn run_version(program: &Path, env: &HashMap<String, String>, timeout: Duration) -> Option<String> {
-    let mut child = crate::process::background_command(program)
+/// The major version of `program` as started in `cwd`; `None` when it cannot be told, for
+/// callers that must not assume one.
+pub fn read_major(program: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<u32> {
+    opencode_major(&run_version(program, env, Some(cwd), VERSION_TIMEOUT)?)
+}
+
+fn run_version(
+    program: &Path,
+    env: &HashMap<String, String>,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Option<String> {
+    let mut command = crate::process::background_command(program);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = command
         .arg("--version")
         // The npm shim needs the agents' PATH to find `node`.
         .envs(env)

@@ -256,7 +256,8 @@ fn chooses_how_to_run_on_every_system() {
     let Plan::Inject { fields, .. } = plan(&own, false, || None) else {
         panic!("blocked");
     };
-    let written: Value = serde_json::from_str(&settings_json(fields, "ours".into())).unwrap();
+    let written: Value =
+        serde_json::from_str(&settings_json(fields, "ours".into(), &Map::new())).unwrap();
     assert_eq!(
         written,
         json!({"statusLine": {"type": "command", "command": "ours", "padding": 1, "future": [1]}})
@@ -381,8 +382,13 @@ fn rig() -> Rig {
 
 impl Rig {
     fn spawn(&self, id: &str, config: &Path) -> Vec<String> {
-        self.status
-            .spawn_args(id, self.project.to_str().unwrap(), config, &HashMap::new())
+        self.status.spawn_args(
+            id,
+            self.project.to_str().unwrap(),
+            config,
+            &HashMap::new(),
+            &Map::new(),
+        )
     }
 
     fn save(&self, config: &Path, name: &str, text: &str) {
@@ -564,6 +570,7 @@ fn command_of(r: &Rig) -> (String, PathBuf) {
         r.project.to_str().unwrap(),
         &config,
         &crate::agents::env::process_env(),
+        &Map::new(),
     );
     let settings: Value =
         serde_json::from_str(&std::fs::read_to_string(&args[1]).unwrap()).unwrap();

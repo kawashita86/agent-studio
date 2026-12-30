@@ -5,7 +5,7 @@ type UiPlatform = 'darwin' | 'win32' | 'linux'
 
 const KNOWN_EDITOR_IDS = new Set<EditorId>(EDITOR_REGISTRY.map((editor) => editor.id))
 
-function detectUiPlatform(): UiPlatform {
+export function detectUiPlatform(): UiPlatform {
   const navigatorWithUserAgentData = navigator as Navigator & {
     userAgentData?: { platform?: string }
   }

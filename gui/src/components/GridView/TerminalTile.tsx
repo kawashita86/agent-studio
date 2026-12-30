@@ -131,6 +131,7 @@ function TerminalTileInner({
             {agent.status === 'errored' ? 'Disconnected' : agent.status.charAt(0).toUpperCase() + agent.status.slice(1)}
           </span>
           {agent.yolo && <span className={styles.yoloBadge}>YOLO</span>}
+          {agent.sandbox && <span className={styles.sandboxBadge}>Sandbox</span>}
         </div>
 
         <div className={styles.actions}>

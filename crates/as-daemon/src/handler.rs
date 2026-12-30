@@ -1,10 +1,15 @@
 //! Request -> response.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use as_core::git::GitRunner;
 use as_core::sessions::profiles;
 use as_core::usage::report::{REPORT_MAX_DAYS, REPORT_MIN_DAYS};
-use as_core::{AgentManager, MAX_CONCURRENT_AGENTS_HARD_LIMIT, ManagerError, ProviderId};
+use as_core::{
+    AgentManager, AppConfig, MAX_CONCURRENT_AGENTS_HARD_LIMIT, ManagerError, ProviderId,
+    WorktreeSetupInfo,
+};
 use as_proto::message::{ERROR_CODE_MAX_AGENTS, PROTOCOL_VERSION, RequestError};
 use as_proto::{DaemonStatus, HelloInfo, ProviderPreflight, Request, Response};
 
@@ -12,8 +17,27 @@ use crate::services::Daemon;
 
 mod mcp_manager;
 mod p9;
+mod review;
 
 type Reply = Result<Response, String>;
+
+/// Blocking.
+fn worktree_setup(dir: &str, config: &AppConfig) -> Option<WorktreeSetupInfo> {
+    let dir = Path::new(dir);
+    if !dir.is_absolute() {
+        return None;
+    }
+    let git = GitRunner::new();
+    let main = git.main_worktree(dir).ok()?;
+    Some(WorktreeSetupInfo {
+        command: config
+            .worktree_setup_by_project
+            .get(main.to_string_lossy().as_ref())
+            .cloned()
+            .unwrap_or_default(),
+        branch: git.current_branch(dir),
+    })
+}
 
 pub async fn handle(
     daemon: &Arc<Daemon>,
@@ -237,6 +261,37 @@ async fn dispatch(
                 .map(|c| Response::Config(Box::new(c)))
                 .map_err(|e| e.to_string())
         }
+        Request::GetWorktreeSetup { dir } => {
+            let config = daemon.config.clone();
+            let info = tokio::task::spawn_blocking(move || worktree_setup(&dir, &config.get()))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(Response::WorktreeSetup(info))
+        }
+        Request::SetWorktreeSetup {
+            project_dir,
+            command,
+        } => {
+            let main = tokio::task::spawn_blocking(move || {
+                GitRunner::new().main_worktree(Path::new(&project_dir))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            let key = main.to_string_lossy().into_owned();
+            let command = command.trim().to_string();
+            daemon
+                .config
+                .modify(|c| {
+                    if command.is_empty() {
+                        c.worktree_setup_by_project.remove(&key);
+                    } else {
+                        c.worktree_setup_by_project.insert(key, command);
+                    }
+                })
+                .map(|c| Response::Config(Box::new(c)))
+                .map_err(|e| e.to_string())
+        }
         Request::ListProviderModels { provider } => {
             Ok(Response::Models(daemon.models.list(provider).await))
         }
@@ -355,6 +410,9 @@ async fn dispatch(
                 daemon.headless.start(payload),
             ))))
         }
+        req @ (Request::GetReviewScope { .. }
+        | Request::StartReview { .. }
+        | Request::GetReviewResult { .. }) => review::handle(daemon, req).await,
         Request::ListHeadlessRuns(options) => {
             Ok(Response::HeadlessRuns(daemon.headless.list(&options)))
         }
@@ -388,6 +446,13 @@ async fn dispatch(
         | Request::GitWorktreeRemove { .. }
         | Request::GitPrFetch { .. }
         | Request::GitPrFileDiff { .. }
+        | Request::GitPrStatus { .. }
+        | Request::GitPrRepo { .. }
+        | Request::GitPrRange { .. }
+        | Request::GitPrPush { .. }
+        | Request::GitPrCreate { .. }
+        | Request::GitPrMerge { .. }
+        | Request::GitPrCheckLog { .. }
         | Request::FsReadDir { .. }
         | Request::FsReadFile { .. }
         | Request::FsReadImage { .. }

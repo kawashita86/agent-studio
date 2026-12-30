@@ -743,3 +743,51 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
   permission questions. New CLI versions bring new questions: add them to `startup::PHRASES`.
 - A user can quit inside the CLI, without Stop. An empty window title tells that Codex is closing.
 - Open: a very slow Codex sometimes gets the first of two waiting messages twice after a denied permission. The app writes it once.
+
+## Worktree setup command (2026-12-30)
+
+- Anything that types into "the agent's PTY" (messages, `/rename`, broadcast, screen detectors) must skip the setup run
+  (`Run::setup`): it is not the CLI.
+- The CLI's questions are read from the replayed output of the whole agent: scroll the setup's output off the screen
+  before the CLI starts.
+- `cmd.exe` cannot take a command line with quotes as one argument (`portable-pty` escapes them the MSVC way): pass it in
+  an environment variable and run `cmd /d /c %NAME%`. Not yet tried on Windows.
+
+## Pull requests through `gh` (2026-12-30)
+
+- `gh pr create` does not push when it cannot ask: push first, and say so when only the creation failed.
+- "No pull request" is an exit code 1 like a network or login failure. Match its message, nothing wider.
+- `gh pr view 123` is PR number 123, also when `123` is the branch name: give no selector then.
+- The daemon answers a client's requests one after the other: a slow call holds back its typed keys. Calls that are repeated
+  on a timer and wait on the network go into `connection::answered_aside`.
+- An older daemon rejects an unknown request with "malformed request": translate it in the bridge.
+- A fake program written by a test and run at once can fail with "text file busy": keep the script in the repository and
+  symlink it (`git/tests/fake_gh.sh`).
+
+## Second-model review (2026-12-30)
+
+- A new behaviour that narrows what a request may do needs a new request: an older daemon ignores an unknown field and
+  would run the reviewer with write access.
+- A login shell runs the user's profile before the CLI, which can set the environment again. Variables that limit a CLI
+  go on the command line through `env` (`review::Invocation::spawn_spec`).
+- OpenCode's rules are "last match wins", agent rules after global ones: a project's `agent.build.permission` would
+  override a global deny, so the deny is set for the `build` agent too. `OPENCODE_PERMISSION` is merged on top: remove it.
+- `VersionCache::major()` answers 1 when it knows nothing. Where a wrong guess matters (2.x without `--standalone` is
+  answered by a shared service that lacks the environment) use `opencode_version::read_major`.
+- A prompt bigger than the pipe buffer: write stdin from its own task and abort it when the child has ended.
+- Windows CI runs the tests from Git Bash: `find` and `sort` in a test's batch file are the Unix ones. Use `%SystemRoot%\System32\...`.
+  `find /c` counts one line for text with bare line feeds: count bytes with PowerShell instead.
+- OpenCode 1.x adds a missing `$schema` to the project's `opencode.json` at every start (2.x does not), so even a read-only review can
+  leave that one line changed and be marked outdated.
+
+## Claude sandbox (2026-12-30)
+
+- Without `sandbox.failIfUnavailable` Claude runs commands unsandboxed, silently, when bubblewrap is missing: always pass it.
+- Pass one `--settings` only (whether two combine is not documented): settings of a new feature go into the status line's file,
+  or inline when there is none. Every path that skips the status line must still send them (`status_line::inline_args`).
+- `AgentManager::restart` only reports a status: after changing a flag of several agents, emit `AgentEvent::Changed`, else the
+  window keeps showing the old flags (global YOLO did).
+- `vi.restoreAllMocks()` in a `gui` test also resets the `vi.fn()` mocks of `window.hydra`: restore your own spy only.
+- `failIfUnavailable` does not see everything: with an AppArmor profile for `/usr/bin/bwrap` like `bwrap-userns-restrict` (Lutris and
+  umu-launcher install copies on Ubuntu) bubblewrap starts, Claude too, and then every command fails with `apply-seccomp: ...
+  nested userns is capability-restricted`. So the app tries a nested user namespace itself before a sandboxed agent starts.

@@ -9,6 +9,7 @@ import type { UsagePeriod, UsageState, UsageSummary } from '@shared/usage/types'
 import type { AgentDetails, HistoryResponse, OverviewEvent, OverviewSnapshot, WaitsResponse } from '@shared/overview/types'
 import type {
   CreateAgentPayload,
+  WorktreeSetupInfo,
   AgentState,
   AgentOutputPayload,
   AgentStatusPayload,
@@ -62,6 +63,9 @@ import type {
 } from './generated'
 import type { McpTestRequest } from './mcpApi'
 
+import type { GitCheckLog, GitMergeMethod, GitPrRange, GitPrRepo, GitPrStatus, HeadlessRun as ReviewRun, ReviewResult, ReviewScope } from './generated'
+import type { NewReview } from './headlessApi'
+import type { NewPullRequest } from './gitApi'
 export interface HydraAPI {
   preflight: (provider?: ProviderId) => Promise<PreflightResult>
   createAgent: (payload: CreateAgentPayload) => Promise<AgentState>
@@ -119,6 +123,9 @@ export interface HydraAPI {
   cancelHeadlessRun: (runId: string) => Promise<boolean>
   getHeadlessRunLog: (runId: string, options?: HeadlessRunLogOptions) => Promise<HeadlessRunLogPayload | null>
   onHeadlessRunEvent: (callback: (payload: HeadlessRunEventPayload) => void) => () => void
+  getReviewScope: (projectDir: string, base?: string) => Promise<ReviewScope>
+  startReview: (projectDir: string, review: NewReview) => Promise<ReviewRun>
+  getReviewResult: (runId: string) => Promise<ReviewResult>
   logEvent: (payload: ObservabilityLogEventPayload) => void
   exportDiagnostics: () => Promise<ExportDiagnosticsResult>
   getUpdateState: () => Promise<AppUpdateState>
@@ -147,6 +154,12 @@ export interface HydraAPI {
   gitCommit: (projectDir: string, message: string, files?: string[]) => Promise<string>
   gitPush: (projectDir: string) => Promise<void>
   gitListBranches: (projectDir: string) => Promise<GitBranch[]>
+  /** Local and remote branches (`gitListBranches` is local only). */
+  gitListBaseBranches: (projectDir: string) => Promise<GitBranch[]>
+  /** `null` when the folder is no git repository; rejects with a daemon that does not know worktree setup. */
+  getWorktreeSetup: (projectDir: string) => Promise<WorktreeSetupInfo | null>
+  /** An empty command removes it. */
+  setWorktreeSetup: (projectDir: string, command: string) => Promise<void>
   gitCheckout: (projectDir: string, branchName: string) => Promise<void>
   gitCreateBranch: (projectDir: string, branchName: string, startPoint?: string) => Promise<void>
   gitWorktreeCreate: (projectDir: string, branchName: string) => Promise<{ worktreePath: string; branch: string }>
@@ -154,6 +167,13 @@ export interface HydraAPI {
   gitFileContents: (projectDir: string, filePath: string) => Promise<GitFileContents>
   gitFetchPr: (projectDir: string, prIdentifier: string) => Promise<GitPrDiff>
   gitPrFileDiff: (projectDir: string, prNumber: number, filePath: string) => Promise<string>
+  getPrStatus: (projectDir: string) => Promise<GitPrStatus>
+  getPrRepo: (projectDir: string) => Promise<GitPrRepo>
+  getPrRange: (projectDir: string, base: string, head?: string) => Promise<GitPrRange>
+  prPush: (projectDir: string, branch: string) => Promise<void>
+  prCreate: (projectDir: string, pr: NewPullRequest) => Promise<string>
+  prMerge: (projectDir: string, number: number, method: GitMergeMethod, head: string) => Promise<void>
+  getPrCheckLog: (projectDir: string, link: string) => Promise<GitCheckLog>
   enableRemoteControl: () => Promise<RemoteControlState>
   disableRemoteControl: () => Promise<RemoteControlState>
   getRemoteControlState: () => Promise<RemoteControlState>
@@ -267,6 +287,9 @@ export function createHydraApi(bridge: Bridge): HydraAPI {
     cancelHeadlessRun: (runId: string) => bridge.call<boolean>('cancelHeadlessRun', runId),
     getHeadlessRunLog: (runId: string, options?: HeadlessRunLogOptions) => bridge.call<HeadlessRunLogPayload | null>('getHeadlessRunLog', runId, options),
     onHeadlessRunEvent: (callback: (payload: HeadlessRunEventPayload) => void) => bridge.subscribe('onHeadlessRunEvent', callback),
+    getReviewScope: (projectDir: string, base?: string) => bridge.call<ReviewScope>('getReviewScope', projectDir, base),
+    startReview: (projectDir: string, review: NewReview) => bridge.call<ReviewRun>('startReview', projectDir, review),
+    getReviewResult: (runId: string) => bridge.call<ReviewResult>('getReviewResult', runId),
     logEvent: (payload: ObservabilityLogEventPayload) => bridge.send('logEvent', payload),
     exportDiagnostics: () => bridge.call<ExportDiagnosticsResult>('exportDiagnostics'),
     getUpdateState: () => bridge.call<AppUpdateState>('getUpdateState'),
@@ -294,6 +317,9 @@ export function createHydraApi(bridge: Bridge): HydraAPI {
     gitCommit: (projectDir: string, message: string, files?: string[]) => bridge.call<string>('gitCommit', projectDir, message, files),
     gitPush: (projectDir: string) => bridge.call<void>('gitPush', projectDir),
     gitListBranches: (projectDir: string) => bridge.call<GitBranch[]>('gitListBranches', projectDir),
+    gitListBaseBranches: (projectDir: string) => bridge.call<GitBranch[]>('gitListBaseBranches', projectDir),
+    getWorktreeSetup: (projectDir: string) => bridge.call<WorktreeSetupInfo | null>('getWorktreeSetup', projectDir),
+    setWorktreeSetup: (projectDir: string, command: string) => bridge.call<void>('setWorktreeSetup', projectDir, command),
     gitCheckout: (projectDir: string, branchName: string) => bridge.call<void>('gitCheckout', projectDir, branchName),
     gitCreateBranch: (projectDir: string, branchName: string, startPoint?: string) => bridge.call<void>('gitCreateBranch', projectDir, branchName, startPoint),
     gitWorktreeCreate: (projectDir: string, branchName: string) => bridge.call<{ worktreePath: string; branch: string }>('gitWorktreeCreate', projectDir, branchName),
@@ -301,6 +327,13 @@ export function createHydraApi(bridge: Bridge): HydraAPI {
     gitFileContents: (projectDir: string, filePath: string) => bridge.call<GitFileContents>('gitFileContents', projectDir, filePath),
     gitFetchPr: (projectDir: string, prIdentifier: string) => bridge.call<GitPrDiff>('gitFetchPr', projectDir, prIdentifier),
     gitPrFileDiff: (projectDir: string, prNumber: number, filePath: string) => bridge.call<string>('gitPrFileDiff', projectDir, prNumber, filePath),
+    getPrStatus: (projectDir: string) => bridge.call<GitPrStatus>('getPrStatus', projectDir),
+    getPrRepo: (projectDir: string) => bridge.call<GitPrRepo>('getPrRepo', projectDir),
+    getPrRange: (projectDir: string, base: string, head?: string) => bridge.call<GitPrRange>('getPrRange', projectDir, base, head),
+    prPush: (projectDir: string, branch: string) => bridge.call<void>('prPush', projectDir, branch),
+    prCreate: (projectDir: string, pr: NewPullRequest) => bridge.call<string>('prCreate', projectDir, pr),
+    prMerge: (projectDir: string, number: number, method: GitMergeMethod, head: string) => bridge.call<void>('prMerge', projectDir, number, method, head),
+    getPrCheckLog: (projectDir: string, link: string) => bridge.call<GitCheckLog>('getPrCheckLog', projectDir, link),
     enableRemoteControl: () => bridge.call<RemoteControlState>('enableRemoteControl'),
     disableRemoteControl: () => bridge.call<RemoteControlState>('disableRemoteControl'),
     getRemoteControlState: () => bridge.call<RemoteControlState>('getRemoteControlState'),

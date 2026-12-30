@@ -5,13 +5,17 @@ import type { ReviewAgent } from './comments/ReviewBar'
 import { ChangesTab } from './ChangesTab'
 import { BranchesTab } from './BranchesTab'
 import { PrReviewTab } from './PrReviewTab'
+import { PullRequestTab } from './PullRequest/PullRequestTab'
+import { SecondReview } from './SecondReview/SecondReview'
+import { closeSecondReview, useSecondReview } from './SecondReview/store'
 import styles from './GitPanel.module.css'
 
-type GitTab = 'changes' | 'branches' | 'pr-review'
+type GitTab = 'changes' | 'branches' | 'pull-request' | 'pr-review'
 
 const TAB_LABELS: Record<GitTab, string> = {
   changes: 'Changes',
   branches: 'Branches',
+  'pull-request': 'Pull request',
   'pr-review': 'PR Review'
 }
 
@@ -44,6 +48,7 @@ export function GitPanel({
   const [commits, setCommits] = useState<GitCommit[]>([])
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
+  const reviewing = useSecondReview(agent.id).open
 
   const COLLAPSED_WIDTH = 480
   const EXPANDED_WIDTH = 900
@@ -87,7 +92,12 @@ export function GitPanel({
     setExpanded(false)
   }, [agent.id])
 
-  const isExpanded = expanded || activeTab === 'pr-review'
+  // The review view replaces the tab, and with it an open diff.
+  useEffect(() => {
+    if (reviewing) setExpanded(false)
+  }, [reviewing])
+
+  const isExpanded = expanded || (activeTab === 'pr-review' && !reviewing)
 
   // Auto-bump width when entering expanded state (diff/PR review), but never
   // shrink the user's chosen width. Once the user drags, they own it.
@@ -175,6 +185,7 @@ export function GitPanel({
                 key={tab}
                 className={`${styles.segment} ${activeTab === tab ? styles.active : ''}`}
                 onClick={() => {
+                  closeSecondReview(agent.id)
                   setActiveTab(tab)
                   if (tab !== 'changes') setExpanded(false)
                 }}
@@ -188,32 +199,48 @@ export function GitPanel({
         <div className={styles.body}>
           {error && <div className={styles.error}>{error}</div>}
 
-          {activeTab === 'changes' && (
-            <ChangesTab
-              key={agent.id}
-              agent={agent}
-              session={session}
-              onSendToAgent={onSendToAgent}
-              commitMsg={commitMsg}
-              onCommitMsgChange={setCommitMsg}
-              projectDir={projectDir}
-              theme={theme}
-              status={status}
-              commits={commits}
-              onRefresh={refresh}
-              onExpandedChange={setExpanded}
-            />
-          )}
-          {activeTab === 'branches' && (
-            <BranchesTab projectDir={projectDir} onRefresh={refresh} />
-          )}
-          {activeTab === 'pr-review' && (
-            <PrReviewTab
-              projectDir={projectDir}
-              theme={theme}
-              defaultProvider={defaultProvider}
-              defaultModel={defaultModel}
-            />
+          {reviewing ? (
+            <SecondReview key={agent.id} projectDir={projectDir} agent={agent} session={session} onSendToAgent={onSendToAgent} />
+          ) : (
+            <>
+            {activeTab === 'changes' && (
+              <ChangesTab
+                key={agent.id}
+                agent={agent}
+                session={session}
+                onSendToAgent={onSendToAgent}
+                commitMsg={commitMsg}
+                onCommitMsgChange={setCommitMsg}
+                projectDir={projectDir}
+                theme={theme}
+                status={status}
+                commits={commits}
+                onRefresh={refresh}
+                onExpandedChange={setExpanded}
+              />
+            )}
+            {activeTab === 'branches' && (
+              <BranchesTab projectDir={projectDir} onRefresh={refresh} />
+            )}
+            {activeTab === 'pull-request' && (
+              <PullRequestTab
+                key={`${agent.id}:${projectDir}`}
+                projectDir={projectDir}
+                agent={agent}
+                session={session}
+                onSendToAgent={onSendToAgent}
+                onPushed={refresh}
+              />
+            )}
+            {activeTab === 'pr-review' && (
+              <PrReviewTab
+                projectDir={projectDir}
+                theme={theme}
+                defaultProvider={defaultProvider}
+                defaultModel={defaultModel}
+              />
+            )}
+            </>
           )}
         </div>
     </div>

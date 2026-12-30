@@ -252,7 +252,7 @@ export function useAgents(initialSelectedAgentId: string | null = null) {
       event: 'renderer.agent.create',
       traceId,
       projectId: payload.projectDir,
-      meta: { model: payload.model, yolo: payload.yolo }
+      meta: { model: payload.model, yolo: payload.yolo, sandbox: payload.sandbox === true }
     })
     const state = await window.hydra.createAgent(payload)
     drainPending(state.id)

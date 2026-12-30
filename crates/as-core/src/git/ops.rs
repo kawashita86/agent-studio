@@ -100,13 +100,25 @@ impl GitRunner {
         if !self.is_git_repo(dir) || !self.has_head(dir) {
             return Ok(Vec::new());
         }
+        self.log_range(dir, limit, "HEAD")
+    }
+
+    /// Commits of `revs` (`HEAD`, `a..b`), newest first.
+    pub(crate) fn log_range(
+        &self,
+        dir: &Path,
+        limit: u32,
+        revs: &str,
+    ) -> GitResult<Vec<GitCommit>> {
         let out = self.git_raw(
             dir,
             &args![
                 "log",
                 format!("--max-count={limit}"),
                 "-z",
-                "--format=%H%x1f%s%x1f%an%x1f%aI"
+                "--format=%H%x1f%s%x1f%an%x1f%aI",
+                revs,
+                "--"
             ],
         )?;
         let text = out.text();

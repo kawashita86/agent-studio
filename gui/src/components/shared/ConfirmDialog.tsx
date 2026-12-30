@@ -7,13 +7,15 @@ interface ConfirmDialogProps {
   title: string
   children?: ReactNode
   confirmLabel: string
-  cancelLabel?: string
+  /** `null`: a notice with the confirm button only. */
+  cancelLabel?: string | null
   danger?: boolean
+  confirmDisabled?: boolean
   onConfirm: () => void
   onCancel: () => void
 }
 
-export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = 'Cancel', danger = false, onConfirm, onCancel }: ConfirmDialogProps) {
+export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = 'Cancel', danger = false, confirmDisabled = false, onConfirm, onCancel }: ConfirmDialogProps) {
   const confirmRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
@@ -44,10 +46,12 @@ export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = 'Ca
         </h2>
         {children ? <div className={styles.body}>{children}</div> : null}
         <div className={styles.actions}>
-          <button type="button" className={styles.cancel} onClick={onCancel}>
-            {cancelLabel}
-          </button>
-          <button ref={confirmRef} type="button" className={danger ? styles.danger : styles.confirm} onClick={onConfirm}>
+          {cancelLabel !== null && (
+            <button type="button" className={styles.cancel} onClick={onCancel}>
+              {cancelLabel}
+            </button>
+          )}
+          <button ref={confirmRef} type="button" className={danger ? styles.danger : styles.confirm} disabled={confirmDisabled} onClick={onConfirm}>
             {confirmLabel}
           </button>
         </div>

@@ -1,15 +1,44 @@
 // Headless runs: the provider CLI in non-interactive mode, one JSONL log per run (daemon `StartHeadlessRun`, ...). The daemon's run
 // structs are Hydra's (`HeadlessRun`, `HeadlessRunLogPayload`, camelCase), so only the request envelope is mapped.
-import type { HeadlessRun, HeadlessRunLogOptions, HeadlessRunLogPayload, ListHeadlessRunsOptions, StartHeadlessRunPayload } from '@shared/types'
+import type { HeadlessRun, HeadlessRunLogOptions, HeadlessRunLogPayload, ListHeadlessRunsOptions, ProviderId, StartHeadlessRunPayload } from '@shared/types'
 import type { BridgeContext, MethodGroup } from './context'
 import { compact } from './mappers'
+import type { HeadlessRun as ReviewRun, ReviewResult, ReviewScope } from './generated'
 
-export const HEADLESS_METHODS = ['startHeadlessRun', 'listHeadlessRuns', 'getHeadlessRun', 'cancelHeadlessRun', 'getHeadlessRunLog'] as const
+export const OLD_DAEMON_REVIEW =
+  'The running daemon is older than this app and cannot review with another model. Stop your agents, quit Agent Studio and open it again.'
+
+export interface NewReview {
+  base?: string
+  provider: ProviderId
+  model: string
+  instructions: string
+}
+
+export const HEADLESS_METHODS = ['startHeadlessRun', 'listHeadlessRuns', 'getHeadlessRun', 'cancelHeadlessRun', 'getHeadlessRunLog', 'getReviewScope', 'startReview', 'getReviewResult'] as const
 export const HEADLESS_CHANNELS = ['onHeadlessRunEvent'] as const
 
 export function createHeadlessMethods(ctx: BridgeContext): MethodGroup {
+  const reviewCall = async <T>(type: string, payload: unknown, expected: string): Promise<T> => {
+    try {
+      return await ctx.call<T>(type, payload, expected)
+    } catch (err) {
+      // An older daemon cannot decode the request.
+      const text = err instanceof Error ? err.message : String(err)
+      if (/malformed request|unknown variant|unsupported request/.test(text)) throw new Error(OLD_DAEMON_REVIEW)
+      throw err
+    }
+  }
   return {
     methods: {
+      getReviewScope: ((dir: string, base?: string) =>
+        reviewCall<ReviewScope>('get_review_scope', compact({ dir, base }), 'review_scope')) as never,
+      startReview: (async (dir: string, review: NewReview) => {
+        const run = await reviewCall<ReviewRun | null>('start_review', compact({ dir, ...review }), 'headless_run')
+        if (!run) throw new Error('The daemon did not start the review')
+        return run
+      }) as never,
+      getReviewResult: ((runId: string) => reviewCall<ReviewResult>('get_review_result', { run_id: runId }, 'review_result')) as never,
       startHeadlessRun: (async (payload: StartHeadlessRunPayload) => {
         const run = await ctx.call<HeadlessRun | null>('start_headless_run', compact({ ...payload }), 'headless_run')
         if (!run) throw new Error('The daemon did not start the run')

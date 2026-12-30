@@ -208,6 +208,18 @@
   color: var(--color-status-error);
 }
 
+.checks_passed {
+  color: var(--color-status-running);
+}
+
+.checks_failed {
+  color: var(--color-status-error);
+}
+
+.checks_running {
+  color: var(--color-status-starting);
+}
+
 .duration {
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
@@ -330,7 +342,7 @@
 
 .prSlot {
   flex: none;
-  width: 7.5rem;
+  width: 8.5rem;
   display: flex;
   justify-content: flex-end;
 }

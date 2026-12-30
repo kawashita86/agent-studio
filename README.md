@@ -36,7 +36,13 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
 - **Agents that outlive the window**: with agents running, closing the app can leave them running in the daemon; open the app again and
   you are back. With nothing running the daemon stops with the app.
 - **Resume sessions** of Claude and Codex, import existing sessions as idle agents, several **Claude profiles**
-  (`CLAUDE_CONFIG_DIR`) mapped per project, optional **git worktree per agent**.
+  (`CLAUDE_CONFIG_DIR`) mapped per project, optional **git worktree per agent** (from a base branch of your choice, with the ignored files listed in
+  `.worktreeinclude`, its own ports in `AGENT_STUDIO_PORT` and a setup command such as `npm ci`).
+- **Permissions per agent**: *Ask*, *YOLO* (skip all prompts) and, for Claude on Linux, macOS and WSL2, *Sandbox*: edits in the
+  project and shell commands inside Claude Code's own sandbox run without asking; other commands and new websites still ask, and
+  file tools, hooks and MCP servers are not sandboxed. On Linux it needs `bubblewrap` and `socat`
+  (`sudo apt install bubblewrap socat`); a system where it cannot work, for example
+  because of AppArmor on Ubuntu, is told before the agent starts; it never runs unsandboxed instead.
 - **Notifications** when an agent needs you, finishes or fails (in-app and OS notifications). "Needs you" works for Claude Code,
   Codex and OpenCode (Allow / Deny from the Overview: Claude only).
 - **At usage limit**: the Overview says when an agent is stopped by a usage limit, when it resets and whether the CLI goes on by itself.
@@ -47,12 +53,15 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
   JSON, TOML or URL, or copy it to another CLI. Every file change is previewed first, backed up and can be undone; secrets are masked.
 - **Manager agent + MCP server**: a Claude agent that creates, lists, messages and stops the other agents through `studio_*` tools,
   and **headless runs** (a provider CLI run in the background, with a rendered log).
-- **Git panel** (changes with a unified or side-by-side diff, stage, commit, push, branches, read-only PR review through `gh`),
+- **Git panel** (changes with a unified or side-by-side diff, stage, commit, push, branches, a pull request from the branch to the merge with failed checks sent back to the agent, read-only PR review through `gh`),
   **files browser and editor**, **free terminals** (shells per project), **Open in** (VS Code, Cursor, Zed, file manager, ...),
   **skills** toggles.
 - **Review comments**: in the Git panel's changes, point at a line and press `+` (drag for a range), or use *Add comment* with a
   line number from the keyboard. *Send* types all comments to the agent as one message; it is disabled while the agent is stopped or
   waits for an answer. Drafts stay in memory until sent or discarded; they are lost when the app closes.
+- **Review with another model**: ask another CLI (say Codex for a Claude agent) to review everything the agent changed
+  (Changes tab, or next to a pull request's checks). The reviewer can read the project and change nothing. Pick the findings to
+  send back to the agent; you see the message before it goes. The changes are sent to the vendor of the chosen CLI.
 - **Command palette**, rebindable keys (`gui-keybindings.json`), themes, settings screen, diagnostics export, update check, import from Hydra.
 
 ## Claude plan limits
@@ -71,7 +80,7 @@ Agent Studio does not read your Claude sign-in. Each interactive Claude agent it
 ## Install
 
 Requirements: the agent CLIs you want to use (`claude`, `codex`, `opencode`) installed for your user; the app finds them through your
-login shell's `PATH`. `git` is needed for the git panel and worktrees, `gh` (GitHub CLI) only for the PR review.
+login shell's `PATH`. `git` is needed for the git panel and worktrees, `gh` (GitHub CLI) only for pull requests.
 
 Download the installer for your system from the [Releases](https://github.com/kawashita86/agent-studio/releases) page and check it
 against `SHA256SUMS`:
@@ -99,7 +108,7 @@ Agent Studio never updates itself. It checks GitHub Releases now and then and te
 ## Quick start
 
 Start **Agent Studio**. The first launch starts the daemon and shows an empty sidebar. Then create an agent (directory, provider,
-model, YOLO = skip permission prompts, optional first prompt) from the sidebar or the command palette; its terminal opens. The palette
+model, permissions, optional first prompt) from the sidebar or the command palette; its terminal opens. The palette
 (`Ctrl/Cmd+K`) lists every command and key binding.
 
 ## Configuration

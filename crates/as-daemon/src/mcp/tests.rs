@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use as_core::agents::sandbox::SandboxHost;
+use as_core::agents::shell::Os;
 use as_core::agents::{AgentManager, ManagerOptions};
 use as_core::agents::{StartupOptions, fake_pty::FakePtyBackend};
 use rmcp::handler::server::wrapper::Parameters;
@@ -83,6 +85,28 @@ async fn create_list_and_defaults() {
     assert_eq!(listed[0]["name"], "worker");
     assert_eq!(listed[0]["projectDir"], dir.as_str());
     assert_eq!(listed[0]["isManager"], false);
+}
+
+#[tokio::test]
+async fn create_takes_the_sandbox_and_the_list_shows_it() {
+    let backend = FakePtyBackend::new();
+    let manager = AgentManager::with_options(ManagerOptions {
+        backend: Arc::new(backend.clone()),
+        sandbox_host: SandboxHost::new(Os::Linux, Arc::new(|_, _| true), Arc::new(|_| true)),
+        ..Default::default()
+    });
+    let t = tools(&manager);
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = create_params(&dir.path().to_string_lossy());
+    assert!(!p.sandbox);
+    p.sandbox = true;
+    p.yolo = true;
+    let created = t.create_agent(Parameters(p)).await;
+    assert!(!is_error(&created), "{}", text(&created));
+    let listed: serde_json::Value =
+        serde_json::from_str(&text(&t.list_agents(Parameters(EmptyParams {})).await)).unwrap();
+    assert_eq!(listed[0]["sandbox"], true);
+    assert_eq!(listed[0]["yolo"], false);
 }
 
 #[tokio::test]

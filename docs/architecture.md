@@ -82,11 +82,12 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   poll's new events (appeared / status with `waitedMs` when leaving needs-you / ended / resumed after a gap > 15 s).
   `GetAgentDetails` reads the last message and the token counts of the newest reply from the transcript on demand.
   **Changes (P8, `overview::changes`)**: each `OverviewSession` may carry `changes { added, removed, files, untracked,
-  ahead?, behind?, pr? { number, state open|draft|merged|closed, url } }` for the agent's working folder (its worktree,
+  ahead?, behind?, pr? { number, state open|draft|merged|closed, url, checks? } }` for the agent's working folder (its worktree,
   else its project folder). The tracker never waits for git: `ChangesCache` returns the last value and, when it is
   older than 45 s (or the agent's status changed, debounced to 5 s), starts a background thread running `git status`
-  + `git diff --numstat` through `GitRunner`; the PR (`gh pr view --json number,state,isDraft,url`, 10 s timeout, only
-  when `gh` is on `PATH`) at most every 5 min. At most 2 reads run at once, folders that are no repository give no
+  + `git diff --numstat` through `GitRunner`; the PR (`gh pr view --json number,state,isDraft,url,statusCheckRollup`, 10 s
+  timeout, only when `gh` is on `PATH`) at most every 5 min, every 60 s while its checks run (`pr.checks`
+  passed|failed|running; a cancelled check is failed). At most 2 reads run at once, folders that are no repository give no
   `changes`, and any `git`/`gh` failure just leaves the field out. The field is optional on the wire both ways.
   **Allow / Deny (`overview::permission_prompt`)**: a Claude agent that is needs-you with reason `permission` may carry
   `permissionPrompt { id, question, summary? }`. The daemon replays the last 256 KB of the agent's raw output into a `vt100`
@@ -134,8 +135,8 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     logs takes ~20 s in a debug build and is shown as "Indexing usage... 40 %".
   * *Plan limits*: Claude's come from Claude Code's **status line** (`usage::status_line`), the only documented source; no token is
     read and no request is made. `spawn_locked` gives every interactive Claude agent `--settings
-    <data>/claude-status/<agentId>.settings.json`, a file holding only `statusLine` (headless runs are unchanged; any failure just
-    leaves it out). Its command saves the JSON Claude Code pipes in to `claude-status/<account key>/<agentId>.json`. The account
+    <data>/claude-status/<agentId>.settings.json`, a file holding `statusLine` and, for a sandboxed agent, `sandbox` (headless runs
+    are unchanged; any failure just leaves the status line out, see *Sandbox*). Its command saves the JSON Claude Code pipes in to `claude-status/<account key>/<agentId>.json`. The account
     key is a hash of `oauthAccount.accountUuid` + `organizationUuid` of the profile's `.claude.json` (of the config dir when
     missing), taken at spawn, so another sign-in starts with its own figures; the plan label comes from `organizationType` and the
     rate-limit tier. Because `--settings` hides the user's status line, the effective one is resolved first (project
@@ -197,6 +198,8 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   * *git* (`as_core::git::GitRunner`, shells out to `git`/`gh`): `GitStatus`, `GitLog`, `GitDiff` (whole/file/staged), `GitDiffStats`,
     `GitStage`/`GitUnstage`, `GitCommit` (stages the listed files, else commits the index), `GitPush`, `GitBranches`, `GitCheckout`,
     `GitCreateBranch`, `GitFileContents`, `GitWorktreeCreate`/`GitWorktreeRemove`, `GitPrFetch`/`GitPrFileDiff` (read-only `gh`).
+    Pull request of the checked-out branch (see *Pull request loop* below): `GitPrStatus`, `GitPrRepo`, `GitPrRange`,
+    `GitPrPush`, `GitPrCreate`, `GitPrMerge`, `GitPrCheckLog`. Review by a second model: `GetReviewScope`, `StartReview`, `GetReviewResult`.
     `GIT_TERMINAL_PROMPT=0`, timeouts (30 s, 60 s for push/gh), mutations serialized per repository root. A folder that is not a
     repository answers an empty `GitStatus { is_repo: false }`; a missing `git`/`gh` is an error text the panel shows.
   * *files*: `FsReadDir`, `FsReadFile` (1 MiB cap, binary and too-large placeholders), `FsReadImage` (png/jpg/gif/webp/svg/avif/bmp/ico only, 5 MiB cap, same path checks; answers `ImageData` with base64 bytes for the Markdown preview), `FsMtime` (the viewers poll it every second;
@@ -222,6 +225,19 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
     (last 5 logs, 1 MiB each; keys named token/secret/password/credential/apikey/authorization are redacted).
   * *worktree mode*: `CreateAgent { work_mode: worktree }` creates `<repo>/.worktrees/<branch>` on branch `studio/<name>-<id>`
     before the spawn; the agent's `project_dir` is the worktree. Removing the agent deletes the worktree and branch only when clean.
+    So that the project can run there (`agents::worktree_setup`):
+    * `worktree_base` is the start point of the new branch (default: the current one), always with `--no-track`.
+    * `.worktreeinclude` (repository root, gitignore syntax): files that match it, are ignored and untracked are copied
+      (`git::worktree_include`; no overwrite, no symlinks, permissions kept; a failed copy is only reported).
+    * A block of 10 ports per worktree agent, lowest free one from 20000 to 29999 among all known agents. Setup and CLI get
+      `AGENT_STUDIO_PORT`, `AGENT_STUDIO_PORT_COUNT` and `AGENT_STUDIO_PROJECT_ROOT` (main checkout) at every spawn.
+      The ports are only numbers: nothing checks that they are free on the machine.
+    * One setup command per project, typed by the user (`GetWorktreeSetup` / `SetWorktreeSetup`, config
+      `worktreeSetupByProject` keyed by the main checkout; never read from the repository). It is a first process of the agent
+      (`agents::manager::setup_run`), in the user's shell (Windows without a login shell: `cmd.exe`), with status `starting`.
+      The app types nothing into it (`SendInput` and `Broadcast` refuse; keys typed in the terminal pass). Exit 0 starts the
+      CLI in the same agent; another code leaves it `errored` with the output, and a restart starts the CLI without the setup.
+      Stop, restart or a daemon stop during it end it, and it does not run again. The first prompt goes to the CLI.
 * **TypeScript types**: the wire types derive `ts_rs::TS`; `gui/src/bridge/generated/` is generated from them and checked by `crates/as-proto/tests/ts_bindings.rs` (see the AGENTLOG, "Cleanup").
 * **Updates (P10, `as_core::updates`)**: `GetUpdateState` (no network) / `CheckForUpdates` (asks now, also with `checkForUpdates: false`)
   answer `Response::UpdateState`; `Event::UpdateAvailable(UpdateState)` is pushed once per newly found version. The daemon checks 10 s
@@ -308,6 +324,37 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
   outdated, never under other lines. Sending re-reads the commented files and asks `ListAgents` + `GetOverview` again, then uses the
   Chat box's `SendInput`. It refuses unless the agent runs and is not `needs-you` or starting, because the final Enter would answer
   an open dialog. Only what the Overview detects can be refused.
+* **Pull request loop** (`as_core::git::{pr_flow, pr_status, pr_log}`, `gui/src/components/GitPanel/PullRequest/`, not in
+  Hydra): the Git panel's *Pull request* tab takes the checked-out branch to a merged PR. `GitPrStatus` = `gh pr view <branch>`
+  (only "no pull requests found for branch" means none; any other failure is an error, so nobody creates a duplicate).
+  `GitPrCreate` pushes `refs/heads/<branch>` to origin with `-u`, never forced, then `gh pr create` with the body in a temp
+  file (`gh` does not push when it cannot ask). `GitPrMerge` = `gh pr merge --squash|--merge|--rebase --match-head-commit`
+  with the commit the confirmation showed; never `--admin`, `--auto` or `--delete-branch`. The app enables Merge only for an
+  open, non-draft PR without failed, cancelled or running checks and with `mergeStateStatus` `CLEAN` or `HAS_HOOKS`. The tab
+  reads again every 30 s only while it is open, the window is not hidden and checks or `mergeable` are pending.
+  `GitPrCheckLog` reads `gh run view --job <id> --log-failed`, cut to the last 60 lines / 6000 characters around the last
+  `##[error]`; "Send to agent" previews the message and uses the same `sendBlocker` as the diff comments.
+  These requests are answered outside the client's request queue (`connection::answered_aside`), so a slow `gh` does not
+  hold back typed keys. An older daemon answers "malformed request", which the bridge turns into a readable message.
+* **Second-model review** (`as_core::{review, git::review_diff}`, `gui/src/components/GitPanel/SecondReview/`, not in
+  Hydra): another CLI reads what an agent changed and can change nothing. `GetReviewScope` / `StartReview` diff the working
+  tree against the merge base of the given base, else the branch this one was created from, else `origin/HEAD`, else the
+  last commit (the branch itself as base: its upstream), plus untracked, not ignored text files. Binary files are left out,
+  and whole files past 300 000 characters (named in the prompt and in the scope). The index is not written. The run is a
+  headless run with its own arguments, the prompt on stdin and a short label as its stored `prompt`; `HeadlessRun.review`
+  holds the scope. How each reviewer is kept read-only (`review::invocation`, pinned by tests):
+
+  | CLI | What prevents writes |
+  |---|---|
+  | Claude | `--tools Read,Glob,Grep --permission-mode dontAsk --strict-mcp-config --setting-sources user` (plan mode is not read-only) |
+  | Codex | `exec --sandbox read-only` |
+  | OpenCode | no sandbox: `OPENCODE_CONFIG_CONTENT` denies `*` and allows read, grep, glob, list, globally and for the `build` agent; `OPENCODE_PERMISSION` is removed; 2.x gets `--standalone`; an unreadable version refuses the review |
+
+  The program that passed preflight is the one that runs. `GetReviewResult` reads the answer out of the run's log (per CLI),
+  parses the JSON object it ends with (else the plain text is offered) and compares a hash of the diff with the one that was
+  reviewed. The three requests are answered aside of the request queue. A new request and not a flag of `StartHeadlessRun`,
+  so that an older daemon refuses it. Not covered: hooks, plugins and MCP servers that the user's or the project's own
+  CLI configuration start (Claude hooks, OpenCode plugins, Codex MCP servers are outside these limits).
 * **G2b shell additions** (`as_gui::{native, quit, gui_log}`, glue in `shell.rs`; Tauri commands `log_event`, `open_in`, `list_open_targets`,
   `quit_app`, window event `confirm-quit`; all reached from TypeScript through `RawTransport.shell`):
   * *Quit flow.* The main window's `CloseRequested` is held (`prevent_close`), the shell asks the daemon for `Status` (2 s timeout) and `quit::decide_close`
@@ -347,7 +394,7 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
 
 | File | Content |
 |------|---------|
-| `config.json` | `AppConfig` (Hydra `shared/types.ts` `AppConfig`, camelCase keys, defaults filled in) |
+| `config.json` | `AppConfig` (Hydra `shared/types.ts` `AppConfig`, camelCase keys, defaults filled in, plus our own keys such as `worktreeSetupByProject`) |
 | `gui-keybindings.json` | the **desktop app's** key overrides `[{ "command": "...", "keys": "mod+x" }]` (Hydra syntax, merged with the defaults by the front end; created when the user opens it from Settings > Shortcuts) |
 | `workspace.json` | persisted agents, restored at daemon start |
 | `terminals.json` | free-terminal layout per project (tabs, split trees, pane labels and folders); shells are respawned lazily after a restart |
@@ -380,6 +427,18 @@ The MCP view's health check (only while that view is open, or on "Test") connect
 the agent CLIs would (`rmcp` client: stdio servers are started with the configured command and environment, HTTP servers are reached
 with the configured headers), and runs `claude mcp list` per Claude profile. It never starts a server the user has not accepted
 (Claude project servers pending or rejected, Codex/OpenCode project stdio servers) unless "Test" is pressed on that server.
+
+## Sandbox
+
+`AgentConfig.sandbox` (`as_core::agents::sandbox`) is the step between asking and YOLO, for Claude outside native Windows; the
+daemon clears it otherwise. It excludes `yolo`: when both are asked the sandbox wins, and turning YOLO on (also globally) turns
+the sandbox off. The CLI gets `--permission-mode acceptEdits` and `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,
+"failIfUnavailable":true}}`. There is exactly one `--settings`: the status line's file, or the JSON inline when the agent has no
+such file (user's own rules, no service, write failure). It never starts without the sandbox: on Linux `bwrap` and `socat` must
+be on the agent's `PATH` and a trial run must be able to nest a user namespace (AppArmor can forbid it; checked before the
+worktree is made and at every spawn until it passed once), and `failIfUnavailable` makes Claude
+exit, with its message in the terminal and the agent `errored`, when the sandbox fails for another reason. It covers shell
+commands only, not Claude's file tools, hooks or MCP servers, and headless runs do not use it. Codex keeps its own sandbox.
 
 ## Startup dialogs and first prompts
 

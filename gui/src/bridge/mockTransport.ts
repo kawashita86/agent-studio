@@ -1,3 +1,5 @@
+import { createReviewMock } from './reviewMock'
+import type { GitPrStatus } from './generated'
 import { PROVIDER_MODELS, type AgentState, type AppConfig, type ProviderId } from '@shared/types'
 import { DEFAULT_KEYBINDINGS } from '@shared/keybindings'
 import { summarize } from '@shared/usage/summary'
@@ -26,6 +28,27 @@ type Handler = (...args: never[]) => unknown
 
 const noop = (): undefined => undefined
 const resolveFalse = (): boolean => false
+
+const MOCK_PR_STATUS: GitPrStatus = {
+  branch: 'feat/login',
+  pr: {
+    number: 31,
+    title: 'Add the login page',
+    state: 'OPEN',
+    isDraft: false,
+    url: 'https://github.com/you/website/pull/31',
+    baseRef: 'main',
+    headRef: 'feat/login',
+    headOid: '0123456789012345678901234567890123456789',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'BLOCKED',
+    reviewDecision: 'REVIEW_REQUIRED',
+    checks: [
+      { name: 'lint', workflow: 'CI', description: null, bucket: 'pass', link: 'https://github.com/you/website/actions/runs/1/job/2' },
+      { name: 'test', workflow: 'CI', description: null, bucket: 'fail', link: 'https://github.com/you/website/actions/runs/1/job/3' }
+    ]
+  }
+}
 
 export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTransport {
   const info = options.appInfo ?? MOCK_APP_INFO
@@ -75,7 +98,7 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     }) as Handler,
     restartAgent: ((id: string) => updateAgent(id, { status: 'running', pid: 5000 })) as Handler,
     listAgents: () => agents.map((a) => ({ ...a })),
-    toggleYolo: ((id: string, yolo: boolean) => updateAgent(id, { yolo })) as Handler,
+    toggleYolo: ((id: string, yolo: boolean) => updateAgent(id, yolo ? { yolo, sandbox: false } : { yolo })) as Handler,
     renameAgent: ((id: string, name: string) => updateAgent(id, { name })) as Handler,
     setAgentModel: ((id: string, model: string) => updateAgent(id, { model })) as Handler,
     getAgentBuffer: ((id: string) => sampleTerminalBuffer(agents.find((a) => a.id === id)?.name ?? id)) as Handler,
@@ -88,6 +111,23 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
 
     // Connection state (always connected: there is no daemon)
     getDaemonStatus: () => ({ connected: true }),
+    getWorktreeSetup: ((dir: string) => ({ command: config.worktreeSetupByProject[dir] ?? '', branch: 'main' })) as Handler,
+    setWorktreeSetup: ((dir: string, command: string) => {
+      const map = { ...config.worktreeSetupByProject }
+      if (command.trim()) map[dir] = command.trim()
+      else delete map[dir]
+      config = { ...config, worktreeSetupByProject: map }
+      emit('onConfigChange', structuredClone(config))
+    }) as Handler,
+    gitListBaseBranches: () =>
+      ['main', 'develop', 'origin/main'].map((name) => ({
+        name,
+        isCurrent: name === 'main',
+        isRemote: name.startsWith('origin/'),
+        upstream: null,
+        aheadOfUpstream: 0,
+        behindUpstream: 0
+      })),
     answerPermission: noop,
     previewHydraImport: () => ({
       dir: '~/.config/Hydra',
@@ -127,7 +167,8 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     getConfigPath: () => `${info.dataDir}/config.json`,
     toggleGlobalYolo: ((enabled: boolean) => {
       config = { ...config, globalYolo: enabled }
-      agents = agents.map((a) => ({ ...a, yolo: enabled }))
+      agents = agents.map((a) => ({ ...a, yolo: enabled, sandbox: enabled ? false : a.sandbox }))
+      emit('onAgentsChanged')
       return agents.map((a) => a.id)
     }) as Handler,
 
@@ -155,10 +196,9 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     quitBackground: resolveFalse,
 
     // Headless runs
+    ...(createReviewMock() as Record<string, Handler>),
     startHeadlessRun: () => Promise.reject(new Error('Headless runs are not wired yet (G2)')),
     listHeadlessRuns: () => [],
-    getHeadlessRun: () => null,
-    cancelHeadlessRun: resolveFalse,
     getHeadlessRunLog: () => null,
 
     // Observability
@@ -203,6 +243,13 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     gitFileContents: () => ({ original: '', modified: '', language: 'plaintext' }),
     gitFetchPr: () => Promise.reject(new Error('Pull requests are not wired yet (G2)')),
     gitPrFileDiff: () => '',
+    getPrStatus: () => MOCK_PR_STATUS,
+    getPrRepo: () => ({ defaultBranch: 'main', base: 'main', methods: ['squash', 'merge', 'rebase'] }),
+    getPrRange: () => ({ baseFound: true, commits: [], total: 2, uncommitted: 0, unpushed: 0, beyondHead: 0 }),
+    prPush: noop,
+    prCreate: () => MOCK_PR_STATUS.pr?.url ?? '',
+    prMerge: noop,
+    getPrCheckLog: () => ({ text: 'FAIL src/login.test.ts\n  expected 200, got 401\n##[error]Process completed with exit code 1.', unavailable: null }),
 
     // Remote control: deferred (P11). Kept so the API shape matches Hydra's; the UI for it is removed.
     enableRemoteControl: () => remoteState(),

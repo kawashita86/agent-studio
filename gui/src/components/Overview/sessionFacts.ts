@@ -75,6 +75,13 @@ export function aheadTitle(changes: AgentChanges | undefined): string | null {
 }
 
 /** `PR #31 open`. */
+export const CHECK_MARKS = { passed: '\u2713', failed: '\u2717', running: '\u2026' } as const
+
+/** `checks failed`, or `null` when the pull request has none. */
+export function checksText(pr: PrSummary): string | null {
+  return pr.checks ? `checks ${pr.checks}` : null
+}
+
 export function prLabel(pr: PrSummary): string {
   return `PR #${pr.number} ${pr.state}`
 }

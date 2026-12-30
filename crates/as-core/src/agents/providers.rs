@@ -90,7 +90,10 @@ impl Provider {
         let mut args: Vec<String> = Vec::new();
         match self.id {
             ProviderId::Claude => {
-                if state.yolo {
+                // The sandbox settings themselves go into `--settings`, with the status line.
+                if state.sandbox {
+                    args.extend(["--permission-mode".into(), "acceptEdits".into()]);
+                } else if state.yolo {
                     args.push("--dangerously-skip-permissions".into());
                 }
                 args.extend(["--model".into(), state.model.clone()]);

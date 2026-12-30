@@ -1,10 +1,12 @@
 //! Protocol messages. JSON, adjacently tagged (`{"type": "...", "payload": ...}`) with snake_case
 //! names, so adding a variant never changes the encoding of the others. Binary data is base64.
 
+use as_core::WorktreeSetupInfo;
 use as_core::agents::providers::PreflightResult;
 use as_core::fs::{DirSuggestion, FileContent, FsEntry, ImageData, SearchHit};
 use as_core::git::{
-    GitBranch, GitCommit, GitDiffStats, GitFileContents, GitPrDiff, GitStatus, GitWorktree,
+    GitBranch, GitCheckLog, GitCommit, GitDiffStats, GitFileContents, GitMergeMethod, GitPrDiff,
+    GitPrRange, GitPrRepo, GitPrStatus, GitStatus, GitWorktree,
 };
 use as_core::gui_keybindings::GuiKeybindingsFile;
 use as_core::headless::{
@@ -19,6 +21,7 @@ use as_core::open_in::{OpenOption, OpenTarget};
 use as_core::overview::{
     AgentDetails, HistoryResponse, OverviewEvent, OverviewSnapshot, WaitLedgerData,
 };
+use as_core::review::{ReviewResult, ReviewScope};
 use as_core::sessions::{ClaudeProfile, ListSessionsOptions, SessionSummary};
 use as_core::skills::{SkillScan, SkillToggle};
 use as_core::terminal_tree::SplitDir;
@@ -187,6 +190,17 @@ pub enum Request {
         project_dir: String,
         config_dir: Option<String>,
     },
+    /// For a new worktree of the repository at `dir`: its saved setup command and the current
+    /// branch. Answers `WorktreeSetup`, `None` when `dir` is no git folder.
+    GetWorktreeSetup {
+        dir: String,
+    },
+    /// Save the setup command of the project (`worktreeSetupByProject`, keyed by the main
+    /// checkout of `project_dir`); an empty command removes it. Answers `Config`.
+    SetWorktreeSetup {
+        project_dir: String,
+        command: String,
+    },
     /// Models of a provider, discovered from its CLI when possible (cached).
     ListProviderModels {
         provider: ProviderId,
@@ -263,6 +277,31 @@ pub enum Request {
         run_id: String,
         #[serde(default)]
         options: HeadlessRunLogOptions,
+    },
+
+    // ── Review by a second model (answered aside of the request queue) ──
+    /// What a review of the changes in `dir` would look at; answers `ReviewScope`.
+    GetReviewScope {
+        dir: String,
+        #[serde(default)]
+        base: Option<String>,
+    },
+    /// A read-only headless run of another CLI over those changes; answers `HeadlessRun`. Not a
+    /// flag of `StartHeadlessRun`: an older daemon would ignore it and let the reviewer write.
+    StartReview {
+        dir: String,
+        #[serde(default)]
+        base: Option<String>,
+        provider: ProviderId,
+        model: String,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+        #[serde(default)]
+        instructions: String,
+    },
+    /// The findings of a review run; answers `ReviewResult`.
+    GetReviewResult {
+        run_id: String,
     },
 
     // ── P9: files ───────────────────────────────────────────────────────────
@@ -387,6 +426,50 @@ pub enum Request {
         dir: String,
         pr: String,
         path: String,
+    },
+
+    // ── Pull request of the checked-out branch (`gh`; answered aside of the request queue) ──
+    /// Answers `GitPrStatus`: the branch and its pull request.
+    GitPrStatus {
+        dir: String,
+    },
+    /// Answers `GitPrRepo`: default branch, allowed merge methods, suggested base.
+    GitPrRepo {
+        dir: String,
+    },
+    /// Local git only; answers `GitPrRange`.
+    GitPrRange {
+        dir: String,
+        base: String,
+        /// Commit an existing pull request ends at.
+        #[serde(default)]
+        head: Option<String>,
+    },
+    /// Push `branch` with upstream, never forced; answers `Text`.
+    GitPrPush {
+        dir: String,
+        branch: String,
+    },
+    /// Push `branch`, then `gh pr create`; answers `Text` (the URL).
+    GitPrCreate {
+        dir: String,
+        branch: String,
+        base: String,
+        title: String,
+        body: String,
+        draft: bool,
+    },
+    /// Only if the pull request still ends at `head`; answers `Ok`.
+    GitPrMerge {
+        dir: String,
+        number: u32,
+        method: GitMergeMethod,
+        head: String,
+    },
+    /// Log of the Actions job behind a check link; answers `GitCheckLog`.
+    GitPrCheckLog {
+        dir: String,
+        link: String,
     },
 
     // ── P9: free terminals ──────────────────────────────────────────────────
@@ -586,7 +669,14 @@ pub enum Response {
     GitBranches(Vec<GitBranch>),
     GitFileContents(Box<GitFileContents>),
     GitWorktree(Box<GitWorktree>),
+    WorktreeSetup(Option<WorktreeSetupInfo>),
     GitPr(Box<GitPrDiff>),
+    GitPrStatus(Box<GitPrStatus>),
+    GitPrRepo(Box<GitPrRepo>),
+    GitPrRange(Box<GitPrRange>),
+    GitCheckLog(Box<GitCheckLog>),
+    ReviewScope(Box<ReviewScope>),
+    ReviewResult(Box<ReviewResult>),
     FsEntries(Vec<FsEntry>),
     FileContent(FileContent),
     ImageData(ImageData),

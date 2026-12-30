@@ -43,6 +43,15 @@ impl GitRunner {
         Ok(parse_worktree_list(&out))
     }
 
+    /// Branch checked out in `dir`; `None` when detached or no repository.
+    pub fn current_branch(&self, dir: &Path) -> Option<String> {
+        let out = self
+            .git(dir, &args!["symbolic-ref", "--short", "-q", "HEAD"])
+            .ok()?;
+        let name = out.trim();
+        (!name.is_empty()).then(|| name.to_string())
+    }
+
     /// Folder of the main worktree (or the bare repository) that `dir`, possibly a linked
     /// worktree, belongs to.
     pub fn main_worktree(&self, dir: &Path) -> GitResult<PathBuf> {
@@ -53,7 +62,8 @@ impl GitRunner {
             .ok_or_else(|| GitError::NotARepo(dir.display().to_string()))
     }
 
-    /// New worktree on new branch `branch` (from `start_point`, default HEAD) at
+    /// New worktree on new branch `branch` (from `start_point`, default HEAD; the new branch
+    /// does not track it, so that a push cannot go to the base) at
     /// `<repo root>/.worktrees/<branch with '/' replaced by '-'>` (Hydra's location rule).
     /// `.worktrees/` is added to the repository's `info/exclude` so it does not show as untracked.
     pub fn worktree_create(
@@ -67,6 +77,13 @@ impl GitRunner {
                 "invalid branch name: {branch:?}"
             )));
         }
+        if let Some(s) = start_point
+            && (s.trim().is_empty() || s.starts_with('-') || s.contains('\0'))
+        {
+            return Err(GitError::InvalidInput(format!(
+                "invalid base branch: {s:?}"
+            )));
+        }
         let root = self.repo_root(dir)?;
         let path = root
             .join(".worktrees")
@@ -74,6 +91,7 @@ impl GitRunner {
         self.with_repo_lock(&root, || {
             let mut a = args!["worktree", "add", "-b", branch, path.as_os_str()];
             if let Some(s) = start_point {
+                a.insert(2, "--no-track".into());
                 a.push(s.into());
             }
             self.git(&root, &a)?;

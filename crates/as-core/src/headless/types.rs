@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::review::ReviewScope;
 use crate::types::{ModelId, ProviderId};
 
 pub const DEFAULT_LOG_TAIL_LINES: usize = 400;
@@ -87,6 +88,9 @@ pub struct HeadlessRun {
     pub ended_at: Option<String>,
     pub session_id: Option<String>,
     pub error: Option<String>,
+    /// Set for a second-model review: what was sent to the reviewer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewScope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ts_rs::TS)]

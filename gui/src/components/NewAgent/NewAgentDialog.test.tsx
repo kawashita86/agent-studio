@@ -196,4 +196,144 @@ describe('NewAgentDialog', () => {
       expect(screen.queryByLabelText('Claude profile')).toBeNull()
     })
   })
+
+  describe('New Worktree options', () => {
+    const branch = (name: string, isRemote = false) => ({
+      name, isRemote, isCurrent: name === 'main', upstream: null, aheadOfUpstream: 0, behindUpstream: 0
+    })
+
+    beforeEach(() => {
+      window.hydra.getWorktreeSetup = vi.fn().mockResolvedValue({ command: 'npm ci', branch: 'main' })
+      window.hydra.gitListBaseBranches = vi.fn().mockResolvedValue([branch('main'), branch('origin/dev', true)])
+      window.hydra.setWorktreeSetup = vi.fn().mockResolvedValue(undefined)
+    })
+
+    const open = () => {
+      const onSubmit = vi.fn()
+      render(
+        <NewAgentDialog
+          defaultProvider="claude"
+          defaultModel="sonnet"
+          defaultProjectDir="/work/api"
+          globalYolo={false}
+          onSubmit={onSubmit}
+          onClose={() => undefined}
+        />
+      )
+      return onSubmit
+    }
+    const newWorktree = () => fireEvent.click(screen.getByRole('button', { name: 'New Worktree' }))
+    const create = () => fireEvent.click(screen.getByRole('button', { name: 'Create Agent' }))
+
+    it('appear only for a new worktree, prefilled, and send no base or save unless changed', async () => {
+      const onSubmit = open()
+      expect(screen.queryByLabelText('Setup command')).toBeNull()
+      newWorktree()
+      const setup = (await screen.findByLabelText('Setup command')) as HTMLInputElement
+      expect(setup.value).toBe('npm ci')
+      expect(screen.getByRole('option', { name: 'Current branch (main)' })).toBeTruthy()
+      create()
+      expect(window.hydra.setWorktreeSetup).not.toHaveBeenCalled()
+      expect(onSubmit.mock.calls[0][0]).toMatchObject({ workMode: 'worktree' })
+      expect(onSubmit.mock.calls[0][0].worktreeBase).toBeUndefined()
+    })
+
+    it('save a changed command before creating from the chosen base', async () => {
+      const onSubmit = open()
+      newWorktree()
+      fireEvent.change(await screen.findByLabelText('Setup command'), { target: { value: ' make deps ' } })
+      fireEvent.change(screen.getByLabelText('Base branch'), { target: { value: 'origin/dev' } })
+      create()
+      await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+      expect(window.hydra.setWorktreeSetup).toHaveBeenCalledWith('/work/api', 'make deps')
+      expect(onSubmit.mock.calls[0][0].worktreeBase).toBe('origin/dev')
+    })
+
+    it('show a failed save and do not create', async () => {
+      window.hydra.setWorktreeSetup = vi.fn().mockRejectedValue(new Error('disk full'))
+      const onSubmit = open()
+      newWorktree()
+      fireEvent.change(await screen.findByLabelText('Setup command'), { target: { value: '' } })
+      create()
+      expect((await screen.findByRole('alert')).textContent).toBe('disk full')
+      expect(onSubmit).not.toHaveBeenCalled()
+    })
+
+    it('keep the current branch when the branches cannot be listed', async () => {
+      window.hydra.gitListBaseBranches = vi.fn().mockRejectedValue(new Error('nope'))
+      open()
+      newWorktree()
+      const base = (await screen.findByLabelText('Base branch')) as HTMLSelectElement
+      expect(base.options).toHaveLength(1)
+    })
+
+    it('stay away outside git and with an older daemon', async () => {
+      window.hydra.getWorktreeSetup = vi.fn().mockRejectedValue(new Error('unknown request'))
+      const onSubmit = open()
+      newWorktree()
+      await waitFor(() => expect(window.hydra.getWorktreeSetup).toHaveBeenCalled())
+      expect(screen.queryByLabelText('Setup command')).toBeNull()
+      create()
+      expect(onSubmit).toHaveBeenCalled()
+    })
+  })
+
+  describe('permissions', () => {
+    const open = (onSubmit = vi.fn(), globalYolo = false, defaultProvider: 'claude' | 'codex' | 'opencode' = 'claude') => {
+      render(
+        <NewAgentDialog
+          defaultProvider={defaultProvider}
+          defaultModel="sonnet"
+          defaultProjectDir="/p"
+          globalYolo={globalYolo}
+          onSubmit={onSubmit}
+          onClose={() => undefined}
+        />
+      )
+      return onSubmit
+    }
+    const choice = (name: string) => screen.queryByRole('button', { name })
+    const pick = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: /create|start/i }))
+
+    it('asks by default and sends the sandbox when picked', () => {
+      const onSubmit = open()
+      expect(choice('Ask')?.getAttribute('aria-pressed')).toBe('true')
+      pick('Sandbox')
+      expect(screen.getByText(/File tools, hooks and MCP servers are not sandboxed/)).toBeTruthy()
+      submit()
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ yolo: false, sandbox: true }))
+    })
+
+    it('starts on YOLO with global YOLO, without the sandbox', () => {
+      const onSubmit = open(vi.fn(), true)
+      expect(choice('YOLO')?.getAttribute('aria-pressed')).toBe('true')
+      submit()
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ yolo: true, sandbox: undefined }))
+    })
+
+    it('leaves no sandbox choice behind when the provider changes', () => {
+      const onSubmit = open()
+      pick('Sandbox')
+      pick(/Codex/)
+      expect(choice('Sandbox')).toBeNull()
+      expect(choice('Ask')?.getAttribute('aria-pressed')).toBe('true')
+      expect(screen.getByText(/Codex already works in its own sandbox/)).toBeTruthy()
+      submit()
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ yolo: false, sandbox: undefined }))
+    })
+
+    it('says that YOLO does nothing for OpenCode', () => {
+      open(vi.fn(), true, 'opencode')
+      expect(screen.getByText(/YOLO changes nothing for OpenCode/)).toBeTruthy()
+    })
+
+    it('has no sandbox on Windows', () => {
+      const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
+      open()
+      expect(choice('Sandbox')).toBeNull()
+      expect(screen.getByText(/Claude has no sandbox on Windows/)).toBeTruthy()
+      platform.mockRestore()
+    })
+  })
 })

@@ -18,6 +18,8 @@
 //! Worktree mode (F4): `create` with `WorkMode::Worktree` first makes a `git worktree` on branch
 //! `studio/<slug>-<id>` under `<repo>/.worktrees/` and runs the agent there (its `project_dir` is the
 //! worktree, like Hydra). `remove` deletes the worktree afterwards only when git agrees it is clean.
+//! What the new folder gets is in `agents::worktree_setup`; the setup command runs as a first
+//! process of the agent (`setup_run`).
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -43,12 +45,14 @@ use super::pty::{NativePtyBackend, PtyBackend, PtyControl, PtySpawnRequest};
 use super::reported::codex::{self, CodexTitle};
 use super::reported::opencode::{self, OpencodeStatus, Report, StatusFile};
 use super::reported::{LiveReport, ReportedStatus};
-use super::shell::{ShellConfig, SpawnSpec, wrap_with_shell_current};
+use super::sandbox::{self, SandboxHost};
+use super::shell::{Os, ShellConfig, SpawnSpec, wrap_with_shell_current};
 use super::startup::{
     GateState, Screen, ShownModel, StartupOptions, TitleGate, TrustGate, shown_model,
 };
 use super::submit::{self, PasteMode};
 use super::usage_limit::{self, ScreenLimit};
+use super::worktree_setup;
 use crate::overview::permission_prompt::{
     PermissionPrompt, RENDER_TAIL_BYTES, detect_in_output, detect_in_rows, render_rows,
 };
@@ -58,8 +62,10 @@ use crate::types::{
     AgentConfig, AgentState, AgentStatus, CreateAgentPayload, MAX_CONCURRENT_AGENTS_HARD_LIMIT,
     ModelId, ProviderId, WorkMode,
 };
-use crate::usage::status_line::ClaudeStatusLine;
+use crate::usage::status_line::{ClaudeStatusLine, inline_args};
 use crate::workspace::PersistedWorkspaceAgent;
+
+mod setup_run;
 
 // ── Timing and size constants (same values as Hydra) ────────────────────────
 
@@ -140,6 +146,9 @@ pub enum ManagerError {
     MaxAgents,
     #[error("could not create the worktree: {0}")]
     Worktree(#[from] crate::git::GitError),
+    /// The sandbox was asked for and cannot work on this machine.
+    #[error("{0}")]
+    Sandbox(String),
 }
 
 /// Why [`AgentManager::answer_permission`] wrote nothing.
@@ -294,6 +303,8 @@ pub type CommandOverride = Arc<dyn Fn(&AgentState) -> Option<SpawnSpec> + Send +
 /// `Some("")` forces the default one, `None` keeps the daemon's env.
 pub type ClaudeProfileResolver =
     Arc<dyn Fn(&str, Option<&str>, Option<&str>) -> Option<String> + Send + Sync>;
+/// `main checkout -> setup command` of a new worktree.
+pub type WorktreeSetupResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type ShellConfigProvider = Arc<dyn Fn() -> ShellConfig + Send + Sync>;
 
 pub struct ManagerOptions {
@@ -305,6 +316,7 @@ pub struct ManagerOptions {
     pub kill_grace: Duration,
     pub discovery: DiscoverySchedule,
     pub startup: StartupOptions,
+    pub sandbox_host: SandboxHost,
 }
 
 impl Default for ManagerOptions {
@@ -316,6 +328,7 @@ impl Default for ManagerOptions {
             kill_grace: GRACEFUL_KILL_TIMEOUT,
             discovery: DiscoverySchedule::default(),
             startup: StartupOptions::default(),
+            sandbox_host: SandboxHost::default(),
         }
     }
 }
@@ -324,6 +337,8 @@ impl Default for ManagerOptions {
 
 struct Run {
     run_id: u64,
+    /// The worktree's setup command, not the CLI.
+    setup: bool,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     control: Box<dyn PtyControl>,
     alt_filter: AltScreenFilter,
@@ -410,6 +425,8 @@ struct Managed {
     /// Claude only: renamed in the studio while it had no process, so the next spawn must write
     /// `/rename` even though the session is resumed (otherwise the transcript's title wins).
     rename_pending: bool,
+    /// Setup command that the next spawn runs before the CLI; taken by that spawn.
+    pending_setup: Option<String>,
     run: Option<Run>,
     output: OutputBuffer,
     stop_requested: bool,
@@ -431,6 +448,7 @@ impl Managed {
             state,
             imported: false,
             rename_pending: false,
+            pending_setup: None,
             run: None,
             output: OutputBuffer::default(),
             stop_requested: false,
@@ -464,6 +482,7 @@ struct Inner {
     provider_paths: HashMap<ProviderId, String>,
     shell_config: ShellConfigProvider,
     claude_profile: ClaudeProfileResolver,
+    worktree_setup: WorktreeSetupResolver,
     /// Gives Claude agents the status line that reports the plan limits.
     status_line: Option<Arc<ClaudeStatusLine>>,
     /// Extra env for every spawned agent (e.g. the daemon's fixed PATH).
@@ -498,6 +517,11 @@ impl Inner {
             .iter()
             .filter(|m| Some(m.state.id.as_str()) != exclude && m.is_active())
             .count()
+    }
+
+    /// Ports are held by every known agent, stopped ones too.
+    fn free_port(&self) -> Option<u16> {
+        worktree_setup::free_port_block(self.agents.iter().filter_map(|m| m.state.worktree_port))
     }
 
     fn unique_id(&self, preferred: &str) -> String {
@@ -597,6 +621,7 @@ struct Shared {
     kill_grace: Duration,
     discovery: DiscoverySchedule,
     startup: StartupOptions,
+    sandbox_host: SandboxHost,
     next_run_id: AtomicU64,
     shutdown: AtomicBool,
 }
@@ -766,7 +791,9 @@ impl Shared {
             return;
         }
         m.output.push(&data);
-        self.capture_model(m);
+        if !m.run.as_ref().is_some_and(|r| r.setup) {
+            self.capture_model(m);
+        }
         self.emit_output(m, data);
         m.last_output_at = now_ms();
         m.state.last_activity_at = now_iso();
@@ -786,6 +813,10 @@ impl Shared {
         let Some(run) = m.run.as_mut().filter(|r| r.run_id == run_id) else {
             return;
         };
+        if run.setup {
+            self.push_output(m, data.to_vec());
+            return;
+        }
         let codex = m.state.provider == ProviderId::Codex;
         let filtered = if codex {
             run.alt_filter.filter(data)
@@ -835,7 +866,7 @@ impl Shared {
         self.push_output(m, rest);
     }
 
-    fn on_exit(&self, id: &str, run_id: u64, exit_code: i32) {
+    fn on_exit(self: &Arc<Self>, id: &str, run_id: u64, exit_code: i32) {
         self.adopt_opencode_session(id);
         let query = {
             let mut inner = self.inner.lock();
@@ -848,10 +879,9 @@ impl Shared {
                 return; // stale callback from a replaced PTY
             }
             let m = &mut inner.agents[idx];
-            let unseen = m
-                .run
-                .take() // drops the PTY handle
-                .is_some_and(|r| r.typed.is_some_and(|t| t.unseen));
+            let ended = m.run.take(); // drops the PTY handle
+            let setup = ended.as_ref().is_some_and(|r| r.setup);
+            let unseen = ended.is_some_and(|r| r.typed.is_some_and(|t| t.unseen));
             if unseen {
                 self.emit(AgentEvent::Reported {
                     agent_id: id.to_string(),
@@ -861,6 +891,10 @@ impl Shared {
             m.output.push(TERMINAL_RESET.as_bytes());
             self.emit_output(m, TERMINAL_RESET.into());
             m.state.pid = None;
+            if setup {
+                self.finish_setup(&mut inner, idx, exit_code);
+                return;
+            }
             m.state.ended_at = Some(now_iso());
             m.last_exit_code = Some(exit_code);
             let status = if m.stop_requested || exit_code == 0 {
@@ -893,6 +927,10 @@ impl Shared {
         if inner.count_active(Some(&id)) >= MAX_CONCURRENT_AGENTS_HARD_LIMIT {
             return SpawnOutcome::Capped;
         }
+        if let Some(command) = inner.agents[idx].pending_setup.take() {
+            return self.spawn_setup(inner, idx, command);
+        }
+        let worktree_env = self.worktree_env(inner, idx);
         let provider_path = inner
             .provider_paths
             .get(&inner.agents[idx].state.provider)
@@ -919,7 +957,16 @@ impl Shared {
         }
         overrides.insert("TERM".into(), Some("xterm-256color".into()));
         overrides.insert("FORCE_COLOR".into(), Some("1".into()));
+        overrides.extend(worktree_env);
         let mut env = build_agent_env_from_process(&overrides);
+        if m.state.sandbox
+            && let Err(missing) = self.sandbox_host.check(&env)
+        {
+            self.print(m, format!("{missing}\r\n"));
+            m.state.ended_at = Some(now_iso());
+            self.update_status(m, AgentStatus::Errored);
+            return SpawnOutcome::Errored;
+        }
         let reporter = match m.state.provider {
             ProviderId::Codex => Reporter::Codex(CodexTitle::default()),
             ProviderId::Opencode => {
@@ -938,20 +985,28 @@ impl Shared {
             Some(spec) => (spec.cmd, spec.args),
             None => {
                 let mut args = provider.build_args(&m.state, opencode_major);
-                if m.state.provider == ProviderId::Claude
-                    && let Some(status_line) = &status_line
-                {
-                    // The profile Claude Code will read, from the environment it is about to get.
-                    let config_dir = env
-                        .get("CLAUDE_CONFIG_DIR")
-                        .filter(|d| !d.is_empty())
-                        .map_or_else(|| status_line.home().join(".claude"), Into::into);
-                    args.extend(status_line.spawn_args(
-                        &id,
-                        &m.state.project_dir,
-                        &config_dir,
-                        &env,
-                    ));
+                if m.state.provider == ProviderId::Claude {
+                    let extra = if m.state.sandbox {
+                        sandbox::settings()
+                    } else {
+                        Default::default()
+                    };
+                    if let Some(status_line) = &status_line {
+                        // The profile Claude Code will read, from the environment it is about to get.
+                        let config_dir = env
+                            .get("CLAUDE_CONFIG_DIR")
+                            .filter(|d| !d.is_empty())
+                            .map_or_else(|| status_line.home().join(".claude"), Into::into);
+                        args.extend(status_line.spawn_args(
+                            &id,
+                            &m.state.project_dir,
+                            &config_dir,
+                            &env,
+                            &extra,
+                        ));
+                    } else {
+                        args.extend(inline_args(&extra));
+                    }
                 }
                 let raw = SpawnSpec {
                     cmd: provider_path.unwrap_or_else(|| provider.command.to_string()),
@@ -999,6 +1054,7 @@ impl Shared {
         let writer = Arc::new(Mutex::new(process.writer));
         m.run = Some(Run {
             run_id,
+            setup: false,
             writer: writer.clone(),
             control: process.control,
             alt_filter: AltScreenFilter::default(),
@@ -1649,7 +1705,9 @@ impl Shared {
     /// Queue `input` + Enter for the agent (see module docs). False when it has no process.
     fn queue_locked(self: &Arc<Self>, inner: &mut Inner, idx: usize, input: String) -> bool {
         let m = &mut inner.agents[idx];
-        let Some(run) = &m.run else { return false };
+        let Some(run) = m.run.as_ref().filter(|r| !r.setup) else {
+            return false;
+        };
         let (run_id, writer) = (run.run_id, run.writer.clone());
         mark_submitted(m);
         let lock = m.input_lock.clone();
@@ -2239,6 +2297,7 @@ impl AgentManager {
                 // Default 'direct' so a bare manager spawns the CLI as is; the daemon installs the real config.
                 shell_config: Arc::new(ShellConfig::direct),
                 claude_profile: Arc::new(|_, _, _| None),
+                worktree_setup: Arc::new(|_| None),
                 status_line: None,
                 env_overrides: EnvOverrides::new(),
                 opencode_status: None,
@@ -2252,6 +2311,7 @@ impl AgentManager {
             kill_grace: options.kill_grace,
             discovery: options.discovery,
             startup: options.startup,
+            sandbox_host: options.sandbox_host,
             next_run_id: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
         });
@@ -2311,6 +2371,14 @@ impl AgentManager {
         self.shared.inner.lock().claude_profile = Arc::new(resolver);
     }
 
+    /// The setup command of a project's new worktrees, by main checkout (default: none).
+    pub fn set_worktree_setup_resolver(
+        &self,
+        resolver: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) {
+        self.shared.inner.lock().worktree_setup = Arc::new(resolver);
+    }
+
     // ── preflight ───────────────────────────────────────────────────────────
 
     /// Check one provider CLI and remember its resolved path for spawning.
@@ -2334,24 +2402,54 @@ impl AgentManager {
         result
     }
 
+    /// The major version of the OpenCode `program` in `cwd`, asked now; `None` when unknown.
+    /// Blocks while `--version` runs.
+    pub fn opencode_major_of(&self, program: &str, cwd: &std::path::Path) -> Option<u32> {
+        let overrides = self.shared.inner.lock().env_overrides.clone();
+        let env = build_agent_env_from_process(&overrides);
+        super::opencode_version::read_major(std::path::Path::new(program), &env, cwd)
+    }
+
     // ── lifecycle ───────────────────────────────────────────────────────────
 
     /// Create an agent and start its process (up to 10 active at once).
     pub async fn create(&self, payload: CreateAgentPayload) -> Result<AgentState, ManagerError> {
         let id = uuid::Uuid::new_v4().to_string()[..8].to_string();
         let mut worktree = None;
+        let mut main_checkout = None;
+        let mut notice = String::new();
+        let mut setup = None;
+        let (yolo, sandbox) =
+            self.shared
+                .sandbox_host
+                .permissions(payload.provider, payload.yolo, payload.sandbox);
+        if sandbox {
+            // Before anything is made; a restart checks again at its spawn.
+            let overrides = self.shared.inner.lock().env_overrides.clone();
+            self.shared
+                .sandbox_host
+                .check(&build_agent_env_from_process(&overrides))
+                .map_err(ManagerError::Sandbox)?;
+        }
         if payload.work_mode == WorkMode::Worktree && !payload.project_dir.is_empty() {
             if self.shared.inner.lock().count_active(None) >= MAX_CONCURRENT_AGENTS_HARD_LIMIT {
                 return Err(ManagerError::MaxAgents);
             }
             let dir = std::path::PathBuf::from(&payload.project_dir);
             let branch = worktree_branch_name(&payload.name, &id);
-            let made = tokio::task::spawn_blocking(move || {
-                crate::git::GitRunner::new().worktree_create(&dir, &branch, None)
+            let base = payload.worktree_base.clone();
+            let resolve = self.shared.inner.lock().worktree_setup.clone();
+            let (made, command) = tokio::task::spawn_blocking(move || {
+                let made = worktree_setup::prepare(&dir, &branch, base.as_deref())?;
+                let command = resolve(&made.main).filter(|c| !c.trim().is_empty());
+                Ok::<_, crate::git::GitError>((made, command))
             })
             .await
             .map_err(|e| crate::git::GitError::Io(std::io::Error::other(e)))??;
-            worktree = Some(made);
+            worktree = Some(made.worktree);
+            main_checkout = Some(made.main);
+            notice = made.notice;
+            setup = command;
         }
         if payload.provider == ProviderId::Opencode && self.shared.command_override.is_none() {
             let shared = self.shared.clone();
@@ -2378,7 +2476,8 @@ impl AgentManager {
                 model: payload.model,
                 reasoning_effort: payload.reasoning_effort,
                 claude_config_dir: payload.claude_config_dir,
-                yolo: payload.yolo,
+                yolo,
+                sandbox,
                 is_manager: payload.is_manager,
                 session_id: payload.resume_session_id,
                 initial_prompt: payload.initial_prompt.clone(),
@@ -2386,6 +2485,8 @@ impl AgentManager {
                 work_mode: payload.work_mode,
                 worktree_path,
                 worktree_branch,
+                worktree_port: worktree.as_ref().and_then(|_| inner.free_port()),
+                worktree_root: main_checkout,
             },
             status: AgentStatus::Starting,
             pid: None,
@@ -2395,9 +2496,13 @@ impl AgentManager {
             last_activity_at: now,
         };
         let hint = payload.initial_prompt.trim();
-        let managed = Managed::new(state, (!hint.is_empty()).then(|| hint.to_string()));
+        let mut managed = Managed::new(state, (!hint.is_empty()).then(|| hint.to_string()));
+        managed.pending_setup = setup;
         inner.agents.push(managed);
         let idx = inner.agents.len() - 1;
+        if !notice.is_empty() {
+            self.shared.print(&mut inner.agents[idx], notice);
+        }
         let outcome = self.shared.spawn_locked(&mut inner, idx);
         if outcome == SpawnOutcome::Capped {
             inner.agents.pop();
@@ -2519,7 +2624,14 @@ impl AgentManager {
         {
             let mut inner = self.shared.inner.lock();
             let idx = inner.idx(id)?;
-            inner.agents[idx].state.yolo = yolo;
+            let m = &mut inner.agents[idx];
+            m.state.yolo = yolo;
+            m.state.sandbox &= !yolo;
+            // The CLI has not started: it reads the flag when the setup is over.
+            if m.run.as_ref().is_some_and(|r| r.setup) {
+                self.shared.emit_status(m);
+                return Some(m.state.clone());
+            }
         }
         self.restart(id)
     }
@@ -2534,9 +2646,13 @@ impl AgentManager {
             .iter()
             .map(|m| m.state.id.clone())
             .collect();
-        ids.iter()
+        let agents = ids
+            .iter()
             .filter_map(|id| self.toggle_yolo(id, yolo))
-            .collect()
+            .collect();
+        // A restart only reports the status: clients read `yolo` and `sandbox` again.
+        self.shared.emit(AgentEvent::Changed);
+        agents
     }
 
     /// Rename; for a running Claude agent also types `/rename <name>`. Empty names are ignored.
@@ -2553,7 +2669,7 @@ impl AgentManager {
             // Pending until written; without a process the next spawn writes it (see
             // `spawn_locked`).
             m.rename_pending = true;
-            if let Some(run) = &m.run {
+            if let Some(run) = m.run.as_ref().filter(|r| !r.setup) {
                 // Typed like a message, in turn with them, and held while the CLI asks something
                 // (Enter would answer it).
                 self.shared.spawn_startup(
@@ -2680,7 +2796,7 @@ impl AgentManager {
         let (key, tail) = {
             let inner = self.shared.inner.lock();
             let m = &inner.agents[inner.idx(id)?];
-            if m.state.provider != ProviderId::Claude || m.run.is_none() {
+            if m.state.provider != ProviderId::Claude || m.run.as_ref().is_none_or(|r| r.setup) {
                 return None;
             }
             let key = (m.output.total_pushed(), m.cols, m.rows);
@@ -2719,7 +2835,7 @@ impl AgentManager {
             let m = &mut inner.agents[idx];
             let provider = m.state.provider;
             let key = (m.output.total_pushed(), m.cols, m.rows);
-            let Some(run) = m.run.as_mut() else {
+            let Some(run) = m.run.as_mut().filter(|r| !r.setup) else {
                 return report;
             };
             if let Some(screen) = run.gate.as_ref().and_then(TrustGate::waiting_on) {
@@ -3021,6 +3137,11 @@ impl AgentManager {
             } else {
                 p.created_at.clone()
             };
+            let (yolo, sandbox) = self.shared.sandbox_host.permissions(
+                p.provider.unwrap_or(ProviderId::Claude),
+                p.yolo,
+                p.sandbox,
+            );
             let state = AgentState {
                 config: AgentConfig {
                     id: inner.unique_id(&p.id),
@@ -3029,7 +3150,8 @@ impl AgentManager {
                     provider: p.provider.unwrap_or(ProviderId::Claude),
                     model: p.model.clone(),
                     reasoning_effort: None,
-                    yolo: p.yolo,
+                    yolo,
+                    sandbox,
                     is_manager: p.is_manager.unwrap_or(false),
                     session_id: p.session_id.clone(),
                     initial_prompt: String::new(),
@@ -3037,6 +3159,8 @@ impl AgentManager {
                     work_mode: p.work_mode.unwrap_or_default(),
                     worktree_path: p.worktree_path.clone(),
                     worktree_branch: p.worktree_branch.clone(),
+                    worktree_port: p.worktree_port,
+                    worktree_root: p.worktree_root.clone(),
                     claude_config_dir: p.claude_config_dir.clone(),
                 },
                 status: AgentStatus::Idle,
@@ -3113,6 +3237,7 @@ impl AgentManager {
                     model: default_model.to_string(),
                     reasoning_effort: None,
                     yolo: false,
+                    sandbox: false,
                     is_manager: false,
                     session_id: Some(session.session_id.clone()),
                     initial_prompt: String::new(),
@@ -3120,6 +3245,8 @@ impl AgentManager {
                     work_mode: WorkMode::Local,
                     worktree_path: None,
                     worktree_branch: None,
+                    worktree_port: None,
+                    worktree_root: None,
                     claude_config_dir: None,
                 },
                 status: AgentStatus::Idle,
@@ -3163,6 +3290,7 @@ impl AgentManager {
                 provider: Some(m.state.provider),
                 model: m.state.model.clone(),
                 yolo: m.state.yolo,
+                sandbox: m.state.sandbox,
                 is_manager: Some(m.state.is_manager),
                 session_id: m.state.session_id.clone(),
                 created_at: m.state.created_at.clone(),
@@ -3171,6 +3299,8 @@ impl AgentManager {
                 work_mode: Some(m.state.work_mode),
                 worktree_path: m.state.worktree_path.clone(),
                 worktree_branch: m.state.worktree_branch.clone(),
+                worktree_port: m.state.worktree_port,
+                worktree_root: m.state.worktree_root.clone(),
                 claude_config_dir: m.state.claude_config_dir.clone(),
                 rename_pending: m.rename_pending,
             })
@@ -3261,6 +3391,9 @@ mod tests {
     use super::*;
     use crate::agents::fake_pty::{FakePty, FakePtyBackend};
     use pretty_assertions::assert_eq;
+
+    mod sandbox;
+    mod worktree_setup;
 
     type ProfileCalls = Vec<(String, Option<String>, Option<String>)>;
 
@@ -3367,6 +3500,7 @@ mod tests {
             provider: None,
             model: "sonnet".into(),
             yolo: false,
+            sandbox: false,
             is_manager: None,
             session_id: Some(session.into()),
             created_at: "2026-01-01T00:00:00.000Z".into(),
@@ -3375,6 +3509,8 @@ mod tests {
             work_mode: None,
             worktree_path: None,
             worktree_branch: None,
+            worktree_port: None,
+            worktree_root: None,
             claude_config_dir: None,
             rename_pending: false,
         }

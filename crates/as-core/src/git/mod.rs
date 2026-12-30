@@ -10,11 +10,16 @@
 mod error;
 mod ops;
 mod pr;
+mod pr_flow;
+mod pr_log;
+mod pr_status;
+mod review_diff;
 mod runner;
 mod status;
 mod types;
 mod unified_diff;
 mod worktree;
+mod worktree_include;
 
 #[cfg(test)]
 mod tests;
@@ -22,6 +27,9 @@ mod tests;
 pub use error::{GitError, GitResult};
 pub use ops::MAX_DIFF_BYTES;
 pub use pr::{parse_pr_identifier, parse_pr_metadata, pr_files_from_diff};
+pub use pr_log::{actions_job_id, trim_log};
+pub use pr_status::*;
+pub use review_diff::{MAX_REVIEW_CHARS, ReviewDiff};
 pub use runner::{DEFAULT_TIMEOUT, GitRunner, NETWORK_TIMEOUT};
 pub use status::parse_status_v2;
 pub use types::*;
@@ -30,3 +38,4 @@ pub use unified_diff::{
     parse_pr_diff, parse_unified_diff, split_diff_by_file,
 };
 pub use worktree::parse_worktree_list;
+pub use worktree_include::IncludeReport;

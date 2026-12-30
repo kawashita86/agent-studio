@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use parking_lot::Mutex;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use self::account::{Account, claude_json_path, parse_account, read_claude_json, unknown_account};
@@ -35,6 +36,15 @@ struct CachedAccount {
     modified: Option<SystemTime>,
     len: u64,
     account: Account,
+}
+
+/// `--settings` with the JSON itself, for an agent without a settings file of ours.
+pub fn inline_args(settings: &Map<String, Value>) -> Vec<String> {
+    if settings.is_empty() {
+        return Vec::new();
+    }
+    let json = Value::Object(settings.clone()).to_string();
+    vec!["--settings".into(), json]
 }
 
 /// The `claude-status` folder: scripts, per-agent settings files and saved figures.
@@ -209,8 +219,9 @@ impl ClaudeStatusLine {
         find_git_bash(env, |p| Path::new(p).is_file())
     }
 
-    /// The arguments that give a Claude agent about to be spawned our status line. Empty when the
-    /// user's settings rule it out or anything fails: the agent then starts without it.
+    /// The arguments that give a Claude agent about to be spawned our status line and the `extra`
+    /// settings. When the user's settings rule the status line out or anything fails, the agent
+    /// starts without it, but never without `extra`: that then goes inline.
     /// `env` is the environment the agent gets.
     pub fn spawn_args(
         &self,
@@ -218,13 +229,14 @@ impl ClaudeStatusLine {
         project_dir: &str,
         config_dir: &Path,
         env: &HashMap<String, String>,
+        extra: &Map<String, Value>,
     ) -> Vec<String> {
-        match self.write_settings(agent_id, Path::new(project_dir), config_dir, env) {
+        match self.write_settings(agent_id, Path::new(project_dir), config_dir, env, extra) {
             Ok(Some(file)) => vec!["--settings".into(), file],
-            Ok(None) => Vec::new(),
+            Ok(None) => inline_args(extra),
             Err(err) => {
                 tracing::warn!(agent = %agent_id, %err, "cannot set up the status line");
-                Vec::new()
+                inline_args(extra)
             }
         }
     }
@@ -235,6 +247,7 @@ impl ClaudeStatusLine {
         project_dir: &Path,
         config_dir: &Path,
         env: &HashMap<String, String>,
+        extra: &Map<String, Value>,
     ) -> std::io::Result<Option<String>> {
         let key = self.account(config_dir).key;
         let user = read_user_settings(Some(project_dir), config_dir);
@@ -270,7 +283,7 @@ impl ClaudeStatusLine {
                 std::io::Error::other("the data folder path cannot be quoted safely")
             })?,
         };
-        write_private(&file, &settings_json(fields, command))?;
+        write_private(&file, &settings_json(fields, command, extra))?;
         self.blocked.lock().remove(&key);
         Ok(Some(path.to_string()))
     }

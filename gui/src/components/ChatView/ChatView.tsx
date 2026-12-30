@@ -298,6 +298,7 @@ export function ChatView({
             <span className={styles.projectPath} title={agent.projectDir}>{agent.projectDir.replace(/\\/g, '/').split('/').filter(Boolean).pop()}</span>
             {agent.isManager && <span className={styles.managerBadge}>Manager</span>}
             {agent.yolo && <span className={styles.yoloBadge}>YOLO</span>}
+            {agent.sandbox && <span className={styles.sandboxBadge}>Sandbox</span>}
             <DiffStats projectDir={agent.worktreePath ?? agent.projectDir} />
           </div>
         </div>

@@ -137,6 +137,19 @@ pub struct PrSummary {
     pub number: u32,
     pub state: PrState,
     pub url: String,
+    /// `None` when the pull request has no checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<PrChecks>,
+}
+
+/// All the checks of a pull request in one word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+pub enum PrChecks {
+    Passed,
+    /// Also when one was cancelled.
+    Failed,
+    Running,
 }
 
 /// What an agent changed in its working folder.
