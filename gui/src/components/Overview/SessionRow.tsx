@@ -2,9 +2,11 @@ import type { AgentChanges, OverviewSession, PrSummary } from '@shared/overview/
 import { isEnded } from '@shared/overview/status'
 import { formatAgo, formatClock, formatDuration } from './format'
 import {
+  CHECK_MARKS,
   agentLabel,
   aheadTitle,
   branchOf,
+  checksText,
   diffText,
   dotKey,
   folderOf,
@@ -81,15 +83,23 @@ export function PrPill({ pr }: { pr: PrSummary | undefined }) {
   const open = () => {
     if (isWebUrl(pr.url)) window.hydra.openExternal(pr.url).catch(() => {})
   }
+  const checks = checksText(pr)
+  const label = checks ? `${prLabel(pr)}, ${checks}` : prLabel(pr)
   return (
     <button
       type="button"
       className={`${styles.prPill} ${styles[`pr_${pr.state}`]}`}
       onClick={open}
-      title={`Open ${pr.url}`}
-      aria-label={`Open ${prLabel(pr)} in the browser`}
+      title={checks ? `${checks}. Open ${pr.url}` : `Open ${pr.url}`}
+      aria-label={`Open ${label} in the browser`}
     >
       {prLabel(pr)}
+      {pr.checks && (
+        <span className={styles[`checks_${pr.checks}`]} aria-hidden="true">
+          {' '}
+          {CHECK_MARKS[pr.checks]}
+        </span>
+      )}
     </button>
   )
 }

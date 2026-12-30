@@ -14,6 +14,8 @@ pub enum GitError {
     Failed { code: Option<i32>, stderr: String },
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    #[error("{0}")]
+    Gh(String),
     #[error("could not parse git output: {0}")]
     Parse(String),
     #[error("i/o error: {0}")]

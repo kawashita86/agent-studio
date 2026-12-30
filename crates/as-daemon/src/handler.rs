@@ -442,6 +442,13 @@ async fn dispatch(
         | Request::GitWorktreeRemove { .. }
         | Request::GitPrFetch { .. }
         | Request::GitPrFileDiff { .. }
+        | Request::GitPrStatus { .. }
+        | Request::GitPrRepo { .. }
+        | Request::GitPrRange { .. }
+        | Request::GitPrPush { .. }
+        | Request::GitPrCreate { .. }
+        | Request::GitPrMerge { .. }
+        | Request::GitPrCheckLog { .. }
         | Request::FsReadDir { .. }
         | Request::FsReadFile { .. }
         | Request::FsReadImage { .. }

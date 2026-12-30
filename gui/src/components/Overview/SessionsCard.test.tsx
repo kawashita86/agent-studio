@@ -69,6 +69,13 @@ describe('changes in the rows', () => {
     expect(openExternal).toHaveBeenCalledWith('https://github.com/o/r/pull/31')
   })
 
+  it('says the checks of the pull request in words, not only by colour', () => {
+    renderCard([s('a', 'idle', { changes: { ...changes, pr: { number: 31, state: 'open', url: 'https://x/31', checks: 'failed' } } })])
+    const pill = screen.getByRole('button', { name: 'Open PR #31 open, checks failed in the browser' })
+    expect(pill.textContent).toBe('PR #31 open \u2717')
+    expect(pill.title).toContain('checks failed')
+  })
+
   it('shows nothing when changes are absent or all zero, and singular wording for one', () => {
     const { container } = renderCard([
       s('a', 'working'),

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
-import { combineFileContents, mapGitBranches, mapGitLog, mapGitStatus, pathsToStage, type ProtoGitStatus } from './gitApi'
+import { combineFileContents, mapGitBranches, mapGitLog, mapGitStatus, pathsToStage, type ProtoGitStatus, OLD_DAEMON_PR } from './gitApi'
 import { makeBridge } from './testKit'
 import type { DaemonTransport } from './daemonApi'
 
@@ -25,6 +25,20 @@ async function setup(configure?: Parameters<typeof makeBridge>[0]) {
   transport = made.transport
   return made
 }
+
+describe('pull requests', () => {
+  it('turns the refusal of an older daemon into a readable message, and keeps other errors', async () => {
+    let error = 'malformed request: decoding message: unknown variant `git_pr_status`'
+    const { api } = await setup((r) => {
+      r.handlers.set('git_pr_status', () => Promise.reject(error))
+      r.handlers.set('git_pr_merge', () => ({ type: 'ok' }))
+    })
+    await expect(api.getPrStatus('/p')).rejects.toThrow(OLD_DAEMON_PR)
+    error = 'gh is not signed in'
+    await expect(api.getPrStatus('/p')).rejects.toThrow('gh is not signed in')
+    await expect(api.prMerge('/p', 3, 'squash', 'abc')).resolves.toBeUndefined()
+  })
+})
 
 describe('git mappers', () => {
   it('status becomes three path lists; a folder that is no repository is empty', () => {

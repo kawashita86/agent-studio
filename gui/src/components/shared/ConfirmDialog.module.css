@@ -82,3 +82,8 @@
 .danger:hover {
   filter: brightness(1.08);
 }
+
+.confirm:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

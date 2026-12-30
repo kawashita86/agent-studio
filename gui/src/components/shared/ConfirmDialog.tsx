@@ -9,11 +9,12 @@ interface ConfirmDialogProps {
   confirmLabel: string
   cancelLabel?: string
   danger?: boolean
+  confirmDisabled?: boolean
   onConfirm: () => void
   onCancel: () => void
 }
 
-export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = 'Cancel', danger = false, onConfirm, onCancel }: ConfirmDialogProps) {
+export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = 'Cancel', danger = false, confirmDisabled = false, onConfirm, onCancel }: ConfirmDialogProps) {
   const confirmRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
@@ -47,7 +48,7 @@ export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = 'Ca
           <button type="button" className={styles.cancel} onClick={onCancel}>
             {cancelLabel}
           </button>
-          <button ref={confirmRef} type="button" className={danger ? styles.danger : styles.confirm} onClick={onConfirm}>
+          <button ref={confirmRef} type="button" className={danger ? styles.danger : styles.confirm} disabled={confirmDisabled} onClick={onConfirm}>
             {confirmLabel}
           </button>
         </div>

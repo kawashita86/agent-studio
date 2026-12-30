@@ -1,9 +1,10 @@
-//! One task per connected client: read requests, answer them in order, push events.
+//! One task per connected client: read requests, answer them in order, push events. The pull
+//! request calls are the exception (see [`answered_aside`]).
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use as_proto::{ClientMsg, ServerMsg, codec};
+use as_proto::{ClientMsg, Request, ServerMsg, codec};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -54,13 +55,15 @@ where
             None => break,
         };
         let reply = match codec::decode::<ClientMsg>(&bytes) {
-            Ok(ClientMsg::Request { id, req }) => {
-                let (result, code) = match handler::handle(&daemon, client, req).await {
-                    Ok(response) => (Ok(response), None),
-                    Err(err) => (Err(err.message), err.code),
-                };
-                ServerMsg::Response { id, result, code }
+            Ok(ClientMsg::Request { id, req }) if answered_aside(&req) => {
+                let (daemon, tx) = (daemon.clone(), tx.clone());
+                tokio::spawn(async move {
+                    let reply = respond(&daemon, client, id, req).await;
+                    let _ = tx.send(reply).await;
+                });
+                continue;
             }
+            Ok(ClientMsg::Request { id, req }) => respond(&daemon, client, id, req).await,
             Err(err) => {
                 tracing::warn!(client, %err, "malformed request");
                 error_response(request_id(&bytes), format!("malformed request: {err:#}"))
@@ -77,6 +80,29 @@ where
     // Flush what is already queued (the last response), but never hang on a dead peer.
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
     tracing::debug!(client, "client disconnected");
+}
+
+/// Calls that wait on GitHub and are repeated on a timer: in the queue they would hold back the
+/// keys typed into the agents. Each answer carries its request id, so order does not matter.
+fn answered_aside(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::GitPrStatus { .. }
+            | Request::GitPrRepo { .. }
+            | Request::GitPrRange { .. }
+            | Request::GitPrPush { .. }
+            | Request::GitPrCreate { .. }
+            | Request::GitPrMerge { .. }
+            | Request::GitPrCheckLog { .. }
+    )
+}
+
+async fn respond(daemon: &Arc<Daemon>, client: u64, id: u64, req: Request) -> ServerMsg {
+    let (result, code) = match handler::handle(daemon, client, req).await {
+        Ok(response) => (Ok(response), None),
+        Err(err) => (Err(err.message), err.code),
+    };
+    ServerMsg::Response { id, result, code }
 }
 
 fn error_response(id: u64, message: String) -> ServerMsg {

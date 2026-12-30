@@ -35,6 +35,8 @@ export interface AgentActivity {
 export type PrState = 'open' | 'draft' | 'merged' | 'closed'
 
 export interface PrSummary {
+  /** Absent when the pull request has no checks. */
+  checks?: 'passed' | 'failed' | 'running'
   number: number
   state: PrState
   url: string

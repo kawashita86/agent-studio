@@ -82,11 +82,12 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   poll's new events (appeared / status with `waitedMs` when leaving needs-you / ended / resumed after a gap > 15 s).
   `GetAgentDetails` reads the last message and the token counts of the newest reply from the transcript on demand.
   **Changes (P8, `overview::changes`)**: each `OverviewSession` may carry `changes { added, removed, files, untracked,
-  ahead?, behind?, pr? { number, state open|draft|merged|closed, url } }` for the agent's working folder (its worktree,
+  ahead?, behind?, pr? { number, state open|draft|merged|closed, url, checks? } }` for the agent's working folder (its worktree,
   else its project folder). The tracker never waits for git: `ChangesCache` returns the last value and, when it is
   older than 45 s (or the agent's status changed, debounced to 5 s), starts a background thread running `git status`
-  + `git diff --numstat` through `GitRunner`; the PR (`gh pr view --json number,state,isDraft,url`, 10 s timeout, only
-  when `gh` is on `PATH`) at most every 5 min. At most 2 reads run at once, folders that are no repository give no
+  + `git diff --numstat` through `GitRunner`; the PR (`gh pr view --json number,state,isDraft,url,statusCheckRollup`, 10 s
+  timeout, only when `gh` is on `PATH`) at most every 5 min, every 60 s while its checks run (`pr.checks`
+  passed|failed|running; a cancelled check is failed). At most 2 reads run at once, folders that are no repository give no
   `changes`, and any `git`/`gh` failure just leaves the field out. The field is optional on the wire both ways.
   **Allow / Deny (`overview::permission_prompt`)**: a Claude agent that is needs-you with reason `permission` may carry
   `permissionPrompt { id, question, summary? }`. The daemon replays the last 256 KB of the agent's raw output into a `vt100`
@@ -197,6 +198,8 @@ The daemon is the same binary as the app (`agent-studio daemon --home <dir>`, hi
   * *git* (`as_core::git::GitRunner`, shells out to `git`/`gh`): `GitStatus`, `GitLog`, `GitDiff` (whole/file/staged), `GitDiffStats`,
     `GitStage`/`GitUnstage`, `GitCommit` (stages the listed files, else commits the index), `GitPush`, `GitBranches`, `GitCheckout`,
     `GitCreateBranch`, `GitFileContents`, `GitWorktreeCreate`/`GitWorktreeRemove`, `GitPrFetch`/`GitPrFileDiff` (read-only `gh`).
+    Pull request of the checked-out branch (see *Pull request loop* below): `GitPrStatus`, `GitPrRepo`, `GitPrRange`,
+    `GitPrPush`, `GitPrCreate`, `GitPrMerge`, `GitPrCheckLog`.
     `GIT_TERMINAL_PROMPT=0`, timeouts (30 s, 60 s for push/gh), mutations serialized per repository root. A folder that is not a
     repository answers an empty `GitStatus { is_repo: false }`; a missing `git`/`gh` is an error text the panel shows.
   * *files*: `FsReadDir`, `FsReadFile` (1 MiB cap, binary and too-large placeholders), `FsReadImage` (png/jpg/gif/webp/svg/avif/bmp/ico only, 5 MiB cap, same path checks; answers `ImageData` with base64 bytes for the Markdown preview), `FsMtime` (the viewers poll it every second;
@@ -321,6 +324,18 @@ The Modern Workspace layout is common to all color themes. `useAppearance` owns 
   outdated, never under other lines. Sending re-reads the commented files and asks `ListAgents` + `GetOverview` again, then uses the
   Chat box's `SendInput`. It refuses unless the agent runs and is not `needs-you` or starting, because the final Enter would answer
   an open dialog. Only what the Overview detects can be refused.
+* **Pull request loop** (`as_core::git::{pr_flow, pr_status, pr_log}`, `gui/src/components/GitPanel/PullRequest/`, not in
+  Hydra): the Git panel's *Pull request* tab takes the checked-out branch to a merged PR. `GitPrStatus` = `gh pr view <branch>`
+  (only "no pull requests found for branch" means none; any other failure is an error, so nobody creates a duplicate).
+  `GitPrCreate` pushes `refs/heads/<branch>` to origin with `-u`, never forced, then `gh pr create` with the body in a temp
+  file (`gh` does not push when it cannot ask). `GitPrMerge` = `gh pr merge --squash|--merge|--rebase --match-head-commit`
+  with the commit the confirmation showed; never `--admin`, `--auto` or `--delete-branch`. The app enables Merge only for an
+  open, non-draft PR without failed, cancelled or running checks and with `mergeStateStatus` `CLEAN` or `HAS_HOOKS`. The tab
+  reads again every 30 s only while it is open, the window is not hidden and checks or `mergeable` are pending.
+  `GitPrCheckLog` reads `gh run view --job <id> --log-failed`, cut to the last 60 lines / 6000 characters around the last
+  `##[error]`; "Send to agent" previews the message and uses the same `sendBlocker` as the diff comments.
+  These requests are answered outside the client's request queue (`connection::answered_aside`), so a slow `gh` does not
+  hold back typed keys. An older daemon answers "malformed request", which the bridge turns into a readable message.
 * **G2b shell additions** (`as_gui::{native, quit, gui_log}`, glue in `shell.rs`; Tauri commands `log_event`, `open_in`, `list_open_targets`,
   `quit_app`, window event `confirm-quit`; all reached from TypeScript through `RawTransport.shell`):
   * *Quit flow.* The main window's `CloseRequested` is held (`prevent_close`), the shell asks the daemon for `Status` (2 s timeout) and `quit::decide_close`

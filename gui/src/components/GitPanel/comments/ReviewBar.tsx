@@ -7,7 +7,7 @@ import { ConfirmDialog } from '../../shared/ConfirmDialog'
 import { CommentCard, CommentEditor } from './CommentCard'
 import { formatReviewMessage } from './message'
 import { diffModel } from './model'
-import { sendBlocker } from './sendGate'
+import { currentSendBlocker, sendBlocker } from './sendGate'
 import { discardReview, getReview, recheck, removeSent, useReview } from './store'
 import styles from './Comments.module.css'
 
@@ -40,12 +40,7 @@ async function sendReview(agentId: string, projectDir: string, onSend: ReviewBar
   }
   if (newlyStale > 0) return 'The code changed since some comments. Check them, then send again.'
 
-  // Ask again right before typing: a permission dialog may have opened.
-  const [agents, overview] = await Promise.all([window.hydra.listAgents(), window.hydra.getOverview().catch(() => null)])
-  const blocker = sendBlocker(
-    agents.find((a) => a.id === agentId),
-    overview?.sessions.find((s) => s.agentId === agentId)
-  )
+  const blocker = await currentSendBlocker(agentId)
   if (blocker) return blocker
 
   const comments = getReview(agentId).comments

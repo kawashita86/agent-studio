@@ -752,3 +752,14 @@ Use one Chat body with an optional editor sibling. Switching between separate sp
   before the CLI starts.
 - `cmd.exe` cannot take a command line with quotes as one argument (`portable-pty` escapes them the MSVC way): pass it in
   an environment variable and run `cmd /d /c %NAME%`. Not yet tried on Windows.
+
+## Pull requests through `gh` (2026-12-30)
+
+- `gh pr create` does not push when it cannot ask: push first, and say so when only the creation failed.
+- "No pull request" is an exit code 1 like a network or login failure. Match its message, nothing wider.
+- `gh pr view 123` is PR number 123, also when `123` is the branch name: give no selector then.
+- The daemon answers a client's requests one after the other: a slow call holds back its typed keys. Calls that are repeated
+  on a timer and wait on the network go into `connection::answered_aside`.
+- An older daemon rejects an unknown request with "malformed request": translate it in the bridge.
+- A fake program written by a test and run at once can fail with "text file busy": keep the script in the repository and
+  symlink it (`git/tests/fake_gh.sh`).

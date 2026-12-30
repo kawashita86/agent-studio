@@ -21,6 +21,8 @@ macro_rules! need_git {
     };
 }
 
+mod pr_loop;
+
 /// A runner isolated from the user's git configuration.
 fn isolated() -> GitRunner {
     let nowhere = std::env::temp_dir().join("agent-studio-no-such-gitconfig");

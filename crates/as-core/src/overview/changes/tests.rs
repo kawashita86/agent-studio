@@ -157,6 +157,7 @@ fn rig(deferred: bool) -> Rig {
             number: 7,
             state: PrState::Open,
             url: "u".into(),
+            checks: None,
         })
     });
     let q = queue.clone();
@@ -334,4 +335,67 @@ fn a_job_that_never_runs_does_not_block_the_folder() {
     run_queue(&r.queue);
     assert_eq!(r.git_calls.load(Ordering::SeqCst), 1);
     assert!(r.cache.get("/a", "a1", S::Idle, 45_001).is_some());
+}
+
+#[test]
+fn summarizes_the_checks() {
+    let checks = |rollup: &str| {
+        let json =
+            format!(r#"{{"number":1,"state":"OPEN","url":"u","statusCheckRollup":{rollup}}}"#);
+        parse_pr_summary(&json).unwrap().checks
+    };
+    let run = |status: &str, conclusion: &str, name: &str| {
+        format!(r#"{{"name":"{name}","status":"{status}","conclusion":"{conclusion}"}}"#)
+    };
+    let ok = run("COMPLETED", "SUCCESS", "a");
+    let running = run("IN_PROGRESS", "", "b");
+    let failed = run("COMPLETED", "FAILURE", "c");
+    let cancelled = run("COMPLETED", "CANCELLED", "d");
+    assert_eq!(checks("null"), None);
+    assert_eq!(checks("[]"), None);
+    assert_eq!(checks(&format!("[{ok}]")), Some(PrChecks::Passed));
+    assert_eq!(
+        checks(&format!("[{ok},{running}]")),
+        Some(PrChecks::Running)
+    );
+    assert_eq!(
+        checks(&format!("[{running},{failed}]")),
+        Some(PrChecks::Failed)
+    );
+    assert_eq!(
+        checks(&format!("[{ok},{cancelled}]")),
+        Some(PrChecks::Failed)
+    );
+}
+
+#[test]
+fn a_pr_with_running_checks_is_read_again_after_a_minute() {
+    let pr_calls = Arc::new(AtomicUsize::new(0));
+    let p = pr_calls.clone();
+    let read: ChangesReader = Arc::new(|_| Some(AgentChanges::default()));
+    let read_pr: PrReader = Arc::new(move |_| {
+        let running = p.fetch_add(1, Ordering::SeqCst) == 0;
+        Some(PrSummary {
+            number: 7,
+            state: PrState::Open,
+            url: "u".into(),
+            checks: Some(if running {
+                PrChecks::Running
+            } else {
+                PrChecks::Passed
+            }),
+        })
+    });
+    let mut cache = ChangesCache::new(read, read_pr, Arc::new(|job| job()));
+    for now in [0, 45_000, 59_000] {
+        cache.get("/a", "a1", S::Idle, now);
+    }
+    assert_eq!(pr_calls.load(Ordering::SeqCst), 1);
+    cache.get("/a", "a1", S::Idle, 60_000);
+    assert_eq!(pr_calls.load(Ordering::SeqCst), 2);
+    // Settled: back to every five minutes.
+    for now in [120_000, 180_000, 240_000] {
+        cache.get("/a", "a1", S::Idle, now);
+    }
+    assert_eq!(pr_calls.load(Ordering::SeqCst), 2);
 }

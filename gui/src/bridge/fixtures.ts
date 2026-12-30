@@ -129,7 +129,7 @@ const MOCK_CHANGES: Record<string, AgentChanges> = {
     untracked: 1,
     ahead: 2,
     behind: 0,
-    pr: { number: 31, state: 'open', url: 'https://github.com/you/website/pull/31' }
+    pr: { number: 31, state: 'open', url: 'https://github.com/you/website/pull/31', checks: 'failed' }
   },
   a1b2c3d4: { added: 18, removed: 4, files: 2, untracked: 0, ahead: 1 }
 }

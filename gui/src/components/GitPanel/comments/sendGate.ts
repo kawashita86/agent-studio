@@ -11,6 +11,15 @@ export function sendBlocker(agent: { name: string; status: AgentStatus } | undef
       : `${name} is waiting for your answer. Answer it first.`
   }
   if (status === 'starting' || session?.status === 'starting') return `${name} is still starting.`
-  if (status !== 'running') return `${name} is not running. Start it to send the comments.`
+  if (status !== 'running') return `${name} is not running. Start it first.`
   return null
+}
+
+/** The same question with fresh facts, right before typing: a permission dialog may have opened. */
+export async function currentSendBlocker(agentId: string): Promise<string | null> {
+  const [agents, overview] = await Promise.all([window.hydra.listAgents(), window.hydra.getOverview().catch(() => null)])
+  return sendBlocker(
+    agents.find((a) => a.id === agentId),
+    overview?.sessions.find((s) => s.agentId === agentId)
+  )
 }

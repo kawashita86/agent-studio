@@ -5,13 +5,15 @@ import type { ReviewAgent } from './comments/ReviewBar'
 import { ChangesTab } from './ChangesTab'
 import { BranchesTab } from './BranchesTab'
 import { PrReviewTab } from './PrReviewTab'
+import { PullRequestTab } from './PullRequest/PullRequestTab'
 import styles from './GitPanel.module.css'
 
-type GitTab = 'changes' | 'branches' | 'pr-review'
+type GitTab = 'changes' | 'branches' | 'pull-request' | 'pr-review'
 
 const TAB_LABELS: Record<GitTab, string> = {
   changes: 'Changes',
   branches: 'Branches',
+  'pull-request': 'Pull request',
   'pr-review': 'PR Review'
 }
 
@@ -206,6 +208,16 @@ export function GitPanel({
           )}
           {activeTab === 'branches' && (
             <BranchesTab projectDir={projectDir} onRefresh={refresh} />
+          )}
+          {activeTab === 'pull-request' && (
+            <PullRequestTab
+              key={`${agent.id}:${projectDir}`}
+              projectDir={projectDir}
+              agent={agent}
+              session={session}
+              onSendToAgent={onSendToAgent}
+              onPushed={refresh}
+            />
           )}
           {activeTab === 'pr-review' && (
             <PrReviewTab

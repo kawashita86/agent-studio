@@ -5,7 +5,8 @@ use as_core::WorktreeSetupInfo;
 use as_core::agents::providers::PreflightResult;
 use as_core::fs::{DirSuggestion, FileContent, FsEntry, ImageData, SearchHit};
 use as_core::git::{
-    GitBranch, GitCommit, GitDiffStats, GitFileContents, GitPrDiff, GitStatus, GitWorktree,
+    GitBranch, GitCheckLog, GitCommit, GitDiffStats, GitFileContents, GitMergeMethod, GitPrDiff,
+    GitPrRange, GitPrRepo, GitPrStatus, GitStatus, GitWorktree,
 };
 use as_core::gui_keybindings::GuiKeybindingsFile;
 use as_core::headless::{
@@ -401,6 +402,50 @@ pub enum Request {
         path: String,
     },
 
+    // ── Pull request of the checked-out branch (`gh`; answered aside of the request queue) ──
+    /// Answers `GitPrStatus`: the branch and its pull request.
+    GitPrStatus {
+        dir: String,
+    },
+    /// Answers `GitPrRepo`: default branch, allowed merge methods, suggested base.
+    GitPrRepo {
+        dir: String,
+    },
+    /// Local git only; answers `GitPrRange`.
+    GitPrRange {
+        dir: String,
+        base: String,
+        /// Commit an existing pull request ends at.
+        #[serde(default)]
+        head: Option<String>,
+    },
+    /// Push `branch` with upstream, never forced; answers `Text`.
+    GitPrPush {
+        dir: String,
+        branch: String,
+    },
+    /// Push `branch`, then `gh pr create`; answers `Text` (the URL).
+    GitPrCreate {
+        dir: String,
+        branch: String,
+        base: String,
+        title: String,
+        body: String,
+        draft: bool,
+    },
+    /// Only if the pull request still ends at `head`; answers `Ok`.
+    GitPrMerge {
+        dir: String,
+        number: u32,
+        method: GitMergeMethod,
+        head: String,
+    },
+    /// Log of the Actions job behind a check link; answers `GitCheckLog`.
+    GitPrCheckLog {
+        dir: String,
+        link: String,
+    },
+
     // ── P9: free terminals ──────────────────────────────────────────────────
     /// Start a shell for a project (new tab, or a split of `group_id`); answers `TerminalSpawned`.
     /// With `group_id`, the new pane splits `split_pane` (default: the tab's active pane) in
@@ -600,6 +645,10 @@ pub enum Response {
     GitWorktree(Box<GitWorktree>),
     WorktreeSetup(Option<WorktreeSetupInfo>),
     GitPr(Box<GitPrDiff>),
+    GitPrStatus(Box<GitPrStatus>),
+    GitPrRepo(Box<GitPrRepo>),
+    GitPrRange(Box<GitPrRange>),
+    GitCheckLog(Box<GitCheckLog>),
     FsEntries(Vec<FsEntry>),
     FileContent(FileContent),
     ImageData(ImageData),

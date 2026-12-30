@@ -137,6 +137,64 @@ pub async fn handle(daemon: &Arc<Daemon>, client: u64, req: Request) -> Reply {
             .await
         }
 
+        Request::GitPrStatus { dir } => {
+            git(move |g| {
+                g.pr_status(Path::new(&dir))
+                    .map(|s| Response::GitPrStatus(Box::new(s)))
+            })
+            .await
+        }
+        Request::GitPrRepo { dir } => {
+            git(move |g| {
+                g.pr_repo(Path::new(&dir))
+                    .map(|r| Response::GitPrRepo(Box::new(r)))
+            })
+            .await
+        }
+        Request::GitPrRange { dir, base, head } => {
+            git(move |g| {
+                g.pr_range(Path::new(&dir), &base, head.as_deref())
+                    .map(|r| Response::GitPrRange(Box::new(r)))
+            })
+            .await
+        }
+        Request::GitPrPush { dir, branch } => {
+            git(move |g| g.pr_push(Path::new(&dir), &branch).map(Response::Text)).await
+        }
+        Request::GitPrCreate {
+            dir,
+            branch,
+            base,
+            title,
+            body,
+            draft,
+        } => {
+            git(move |g| {
+                g.pr_create(Path::new(&dir), &branch, &base, &title, &body, draft)
+                    .map(Response::Text)
+            })
+            .await
+        }
+        Request::GitPrMerge {
+            dir,
+            number,
+            method,
+            head,
+        } => {
+            git(move |g| {
+                g.pr_merge(Path::new(&dir), number, method, &head)
+                    .map(|()| Response::Ok)
+            })
+            .await
+        }
+        Request::GitPrCheckLog { dir, link } => {
+            git(move |g| {
+                g.pr_check_log(Path::new(&dir), &link)
+                    .map(|l| Response::GitCheckLog(Box::new(l)))
+            })
+            .await
+        }
+
         // ── files ───────────────────────────────────────────────────────────
         Request::FsReadDir {
             project_dir,

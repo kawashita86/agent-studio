@@ -48,7 +48,7 @@ See [redesign notes and validation](docs/modern-workspace-redesign.md) for imple
   JSON, TOML or URL, or copy it to another CLI. Every file change is previewed first, backed up and can be undone; secrets are masked.
 - **Manager agent + MCP server**: a Claude agent that creates, lists, messages and stops the other agents through `studio_*` tools,
   and **headless runs** (a provider CLI run in the background, with a rendered log).
-- **Git panel** (changes with a unified or side-by-side diff, stage, commit, push, branches, read-only PR review through `gh`),
+- **Git panel** (changes with a unified or side-by-side diff, stage, commit, push, branches, a pull request from the branch to the merge with failed checks sent back to the agent, read-only PR review through `gh`),
   **files browser and editor**, **free terminals** (shells per project), **Open in** (VS Code, Cursor, Zed, file manager, ...),
   **skills** toggles.
 - **Review comments**: in the Git panel's changes, point at a line and press `+` (drag for a range), or use *Add comment* with a
@@ -72,7 +72,7 @@ Agent Studio does not read your Claude sign-in. Each interactive Claude agent it
 ## Install
 
 Requirements: the agent CLIs you want to use (`claude`, `codex`, `opencode`) installed for your user; the app finds them through your
-login shell's `PATH`. `git` is needed for the git panel and worktrees, `gh` (GitHub CLI) only for the PR review.
+login shell's `PATH`. `git` is needed for the git panel and worktrees, `gh` (GitHub CLI) only for pull requests.
 
 Download the installer for your system from the [Releases](https://github.com/kawashita86/agent-studio/releases) page and check it
 against `SHA256SUMS`:

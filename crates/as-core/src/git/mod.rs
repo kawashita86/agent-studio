@@ -10,6 +10,9 @@
 mod error;
 mod ops;
 mod pr;
+mod pr_flow;
+mod pr_log;
+mod pr_status;
 mod runner;
 mod status;
 mod types;
@@ -23,6 +26,8 @@ mod tests;
 pub use error::{GitError, GitResult};
 pub use ops::MAX_DIFF_BYTES;
 pub use pr::{parse_pr_identifier, parse_pr_metadata, pr_files_from_diff};
+pub use pr_log::{actions_job_id, trim_log};
+pub use pr_status::*;
 pub use runner::{DEFAULT_TIMEOUT, GitRunner, NETWORK_TIMEOUT};
 pub use status::parse_status_v2;
 pub use types::*;

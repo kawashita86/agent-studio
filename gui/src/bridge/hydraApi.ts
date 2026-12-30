@@ -63,6 +63,8 @@ import type {
 } from './generated'
 import type { McpTestRequest } from './mcpApi'
 
+import type { GitCheckLog, GitMergeMethod, GitPrRange, GitPrRepo, GitPrStatus } from './generated'
+import type { NewPullRequest } from './gitApi'
 export interface HydraAPI {
   preflight: (provider?: ProviderId) => Promise<PreflightResult>
   createAgent: (payload: CreateAgentPayload) => Promise<AgentState>
@@ -161,6 +163,13 @@ export interface HydraAPI {
   gitFileContents: (projectDir: string, filePath: string) => Promise<GitFileContents>
   gitFetchPr: (projectDir: string, prIdentifier: string) => Promise<GitPrDiff>
   gitPrFileDiff: (projectDir: string, prNumber: number, filePath: string) => Promise<string>
+  getPrStatus: (projectDir: string) => Promise<GitPrStatus>
+  getPrRepo: (projectDir: string) => Promise<GitPrRepo>
+  getPrRange: (projectDir: string, base: string, head?: string) => Promise<GitPrRange>
+  prPush: (projectDir: string, branch: string) => Promise<void>
+  prCreate: (projectDir: string, pr: NewPullRequest) => Promise<string>
+  prMerge: (projectDir: string, number: number, method: GitMergeMethod, head: string) => Promise<void>
+  getPrCheckLog: (projectDir: string, link: string) => Promise<GitCheckLog>
   enableRemoteControl: () => Promise<RemoteControlState>
   disableRemoteControl: () => Promise<RemoteControlState>
   getRemoteControlState: () => Promise<RemoteControlState>
@@ -311,6 +320,13 @@ export function createHydraApi(bridge: Bridge): HydraAPI {
     gitFileContents: (projectDir: string, filePath: string) => bridge.call<GitFileContents>('gitFileContents', projectDir, filePath),
     gitFetchPr: (projectDir: string, prIdentifier: string) => bridge.call<GitPrDiff>('gitFetchPr', projectDir, prIdentifier),
     gitPrFileDiff: (projectDir: string, prNumber: number, filePath: string) => bridge.call<string>('gitPrFileDiff', projectDir, prNumber, filePath),
+    getPrStatus: (projectDir: string) => bridge.call<GitPrStatus>('getPrStatus', projectDir),
+    getPrRepo: (projectDir: string) => bridge.call<GitPrRepo>('getPrRepo', projectDir),
+    getPrRange: (projectDir: string, base: string, head?: string) => bridge.call<GitPrRange>('getPrRange', projectDir, base, head),
+    prPush: (projectDir: string, branch: string) => bridge.call<void>('prPush', projectDir, branch),
+    prCreate: (projectDir: string, pr: NewPullRequest) => bridge.call<string>('prCreate', projectDir, pr),
+    prMerge: (projectDir: string, number: number, method: GitMergeMethod, head: string) => bridge.call<void>('prMerge', projectDir, number, method, head),
+    getPrCheckLog: (projectDir: string, link: string) => bridge.call<GitCheckLog>('getPrCheckLog', projectDir, link),
     enableRemoteControl: () => bridge.call<RemoteControlState>('enableRemoteControl'),
     disableRemoteControl: () => bridge.call<RemoteControlState>('disableRemoteControl'),
     getRemoteControlState: () => bridge.call<RemoteControlState>('getRemoteControlState'),

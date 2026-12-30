@@ -1,3 +1,4 @@
+import type { GitPrStatus } from './generated'
 import { PROVIDER_MODELS, type AgentState, type AppConfig, type ProviderId } from '@shared/types'
 import { DEFAULT_KEYBINDINGS } from '@shared/keybindings'
 import { summarize } from '@shared/usage/summary'
@@ -26,6 +27,27 @@ type Handler = (...args: never[]) => unknown
 
 const noop = (): undefined => undefined
 const resolveFalse = (): boolean => false
+
+const MOCK_PR_STATUS: GitPrStatus = {
+  branch: 'feat/login',
+  pr: {
+    number: 31,
+    title: 'Add the login page',
+    state: 'OPEN',
+    isDraft: false,
+    url: 'https://github.com/you/website/pull/31',
+    baseRef: 'main',
+    headRef: 'feat/login',
+    headOid: '0123456789012345678901234567890123456789',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'BLOCKED',
+    reviewDecision: 'REVIEW_REQUIRED',
+    checks: [
+      { name: 'lint', workflow: 'CI', description: null, bucket: 'pass', link: 'https://github.com/you/website/actions/runs/1/job/2' },
+      { name: 'test', workflow: 'CI', description: null, bucket: 'fail', link: 'https://github.com/you/website/actions/runs/1/job/3' }
+    ]
+  }
+}
 
 export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTransport {
   const info = options.appInfo ?? MOCK_APP_INFO
@@ -220,6 +242,13 @@ export function createMockTransport(options: { appInfo?: AppInfo } = {}): MockTr
     gitFileContents: () => ({ original: '', modified: '', language: 'plaintext' }),
     gitFetchPr: () => Promise.reject(new Error('Pull requests are not wired yet (G2)')),
     gitPrFileDiff: () => '',
+    getPrStatus: () => MOCK_PR_STATUS,
+    getPrRepo: () => ({ defaultBranch: 'main', base: 'main', methods: ['squash', 'merge', 'rebase'] }),
+    getPrRange: () => ({ baseFound: true, commits: [], total: 2, uncommitted: 0, unpushed: 0, beyondHead: 0 }),
+    prPush: noop,
+    prCreate: () => MOCK_PR_STATUS.pr?.url ?? '',
+    prMerge: noop,
+    getPrCheckLog: () => ({ text: 'FAIL src/login.test.ts\n  expected 200, got 401\n##[error]Process completed with exit code 1.', unavailable: null }),
 
     // Remote control: deferred (P11). Kept so the API shape matches Hydra's; the UI for it is removed.
     enableRemoteControl: () => remoteState(),

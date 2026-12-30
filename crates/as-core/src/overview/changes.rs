@@ -5,7 +5,8 @@
 //! [`ChangesCache`] therefore only hands out the last value it has and, when that is old, starts a
 //! background job that fills it for a later poll. Git facts are re-read at most every 45 s, or
 //! sooner (after a short debounce) when the agent's status changed, since that is when its work
-//! tends to change. The pull request state, which needs the network, at most every 5 minutes.
+//! tends to change. The pull request state, which needs the network, at most every 5 minutes (every minute
+//! while its checks run).
 //! At most [`MAX_CONCURRENT_JOBS`] jobs run at once; the rest wait for the next poll.
 
 use std::collections::HashMap;
@@ -17,8 +18,8 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde_json::Value;
 
-use super::types::{AgentChanges, OverviewStatus, PrState, PrSummary};
-use crate::git::{GitDiffStats, GitRunner, GitStatus};
+use super::types::{AgentChanges, OverviewStatus, PrChecks, PrState, PrSummary};
+use crate::git::{GitCheckBucket, GitDiffStats, GitRunner, GitStatus, parse_rollup};
 
 /// Git facts are re-read at most this often.
 pub const GIT_REFRESH_MS: i64 = 45_000;
@@ -26,6 +27,8 @@ pub const GIT_REFRESH_MS: i64 = 45_000;
 pub const STATUS_DEBOUNCE_MS: i64 = 5_000;
 /// The pull request state is re-read at most this often.
 pub const PR_REFRESH_MS: i64 = 5 * 60_000;
+/// Sooner while its checks run.
+pub const PR_RUNNING_REFRESH_MS: i64 = 60_000;
 /// Background reads running at the same time.
 pub const MAX_CONCURRENT_JOBS: usize = 2;
 /// Timeout of one `gh` call.
@@ -49,7 +52,21 @@ pub fn facts_from(status: &GitStatus, stats: &GitDiffStats) -> Option<AgentChang
     })
 }
 
-/// Tolerant parse of `gh pr view --json number,state,isDraft,url`. `None` for anything else.
+fn summarize_checks(rollup: Option<&Value>) -> Option<PrChecks> {
+    let checks = parse_rollup(rollup);
+    let has = |b: &[GitCheckBucket]| checks.iter().any(|c| b.contains(&c.bucket));
+    if checks.is_empty() {
+        None
+    } else if has(&[GitCheckBucket::Fail, GitCheckBucket::Cancel]) {
+        Some(PrChecks::Failed)
+    } else if has(&[GitCheckBucket::Pending]) {
+        Some(PrChecks::Running)
+    } else {
+        Some(PrChecks::Passed)
+    }
+}
+
+/// Tolerant parse of `gh pr view --json number,state,isDraft,url,statusCheckRollup`. `None` for anything else.
 pub fn parse_pr_summary(json: &str) -> Option<PrSummary> {
     let v: Value = serde_json::from_str(json).ok()?;
     let number = u32::try_from(v.get("number")?.as_u64()?).ok()?;
@@ -69,6 +86,7 @@ pub fn parse_pr_summary(json: &str) -> Option<PrSummary> {
         number,
         state,
         url: url.to_string(),
+        checks: summarize_checks(v.get("statusCheckRollup")),
     })
 }
 
@@ -109,7 +127,13 @@ pub fn read_pr(dir: &Path) -> Option<PrSummary> {
     let out = runner
         .gh(
             dir,
-            &["pr", "view", "--json", "number,state,isDraft,url"].map(std::ffi::OsString::from),
+            &[
+                "pr",
+                "view",
+                "--json",
+                "number,state,isDraft,url,statusCheckRollup",
+            ]
+            .map(std::ffi::OsString::from),
         )
         .ok()?;
     parse_pr_summary(&out)
@@ -219,17 +243,28 @@ impl ChangesCache {
         {
             entry.dirty = true;
         }
+        let pr_running = entry.pr.as_ref().is_some_and(|p| {
+            p.checks == Some(PrChecks::Running) && matches!(p.state, PrState::Open | PrState::Draft)
+        });
+        let pr_every = if pr_running {
+            PR_RUNNING_REFRESH_MS
+        } else {
+            PR_REFRESH_MS
+        };
+        let pr_due = pr_running && entry.pr_at.is_some_and(|at| now - at >= pr_every);
         let due = match entry.git_at {
             None => true,
             Some(at) => {
-                now - at >= GIT_REFRESH_MS || (entry.dirty && now - at >= STATUS_DEBOUNCE_MS)
+                pr_due
+                    || now - at >= GIT_REFRESH_MS
+                    || (entry.dirty && now - at >= STATUS_DEBOUNCE_MS)
             }
         };
         let mut job = None;
         if due && !entry.in_flight && self.try_take_slot() {
             entry.in_flight = true;
             entry.dirty = false;
-            job = Some(entry.pr_at.is_none_or(|at| now - at >= PR_REFRESH_MS));
+            job = Some(entry.pr_at.is_none_or(|at| now - at >= pr_every));
         }
         let value = entry.value();
         drop(entries); // the spawner may run the job right here

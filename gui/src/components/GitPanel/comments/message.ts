@@ -8,7 +8,7 @@ const MAX_LINE_LENGTH = 160
 export const STALE_NOTE = 'The code changed since this comment'
 
 /** Escape sequences and other control characters would act on the agent's terminal. Tabs would ask it to complete. */
-function clean(text: string): string {
+export function clean(text: string): string {
   return text
     .replace(/\r\n?/g, '\n')
     .replace(/\t/g, '    ')

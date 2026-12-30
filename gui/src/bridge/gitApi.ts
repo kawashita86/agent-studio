@@ -5,7 +5,10 @@
 import type { GitBranch, GitCommit, GitDiffStats, GitFileContents, GitPrDiff, GitStatus, WorktreeSetupInfo } from '@shared/types'
 import type { BridgeContext, MethodGroup } from './context'
 import { compact } from './mappers'
-import type { GitCommit as ProtoGitCommit, GitStatus as ProtoGitStatus } from './generated'
+import type {
+  GitCheckLog, GitCommit as ProtoGitCommit, GitMergeMethod, GitPrRange, GitPrRepo, GitPrStatus,
+  GitStatus as ProtoGitStatus
+} from './generated'
 
 export type { ProtoGitStatus }
 
@@ -49,8 +52,41 @@ export function combineFileContents(head: ProtoGitFileContents, work: ProtoGitFi
   return { original: head.original, modified: work.modified, language: work.language || head.language, binary: head.binary || work.binary }
 }
 
+export const OLD_DAEMON_PR =
+  'The running daemon is older than this app and cannot work with pull requests. Stop your agents, quit Agent Studio and open it again.'
+
+export interface NewPullRequest {
+  branch: string
+  base: string
+  title: string
+  body: string
+  draft: boolean
+}
+
 export function createGitMethods(ctx: BridgeContext): MethodGroup {
+  const prCall = async <T>(type: string, payload: unknown, expected: string): Promise<T> => {
+    try {
+      return await ctx.call<T>(type, payload, expected)
+    } catch (err) {
+      // An older daemon cannot decode the request.
+      const text = err instanceof Error ? err.message : String(err)
+      if (/malformed request|unknown variant|unsupported request/.test(text)) throw new Error(OLD_DAEMON_PR)
+      throw err
+    }
+  }
   const methods: MethodGroup['methods'] = {
+    getPrStatus: ((dir: string) => prCall<GitPrStatus>('git_pr_status', { dir }, 'git_pr_status')) as never,
+    getPrRepo: ((dir: string) => prCall<GitPrRepo>('git_pr_repo', { dir }, 'git_pr_repo')) as never,
+    getPrRange: ((dir: string, base: string, head?: string) =>
+      prCall<GitPrRange>('git_pr_range', compact({ dir, base, head: head || undefined }), 'git_pr_range')) as never,
+    prPush: (async (dir: string, branch: string) => {
+      await prCall('git_pr_push', { dir, branch }, 'text')
+    }) as never,
+    prCreate: ((dir: string, pr: NewPullRequest) => prCall<string>('git_pr_create', { dir, ...pr }, 'text')) as never,
+    prMerge: (async (dir: string, number: number, method: GitMergeMethod, head: string) => {
+      await prCall('git_pr_merge', { dir, number, method, head }, 'ok')
+    }) as never,
+    getPrCheckLog: ((dir: string, link: string) => prCall<GitCheckLog>('git_pr_check_log', { dir, link }, 'git_check_log')) as never,
     getGitStatus: (async (dir: string) => mapGitStatus(await ctx.call<ProtoGitStatus>('git_status', { dir }, 'git_status'))) as never,
     getGitLog: (async (dir: string, limit?: number) =>
       mapGitLog(await ctx.call<ProtoGitCommit[]>('git_log', { dir, limit: limit ?? 20 }, 'git_log'))) as never,
@@ -103,5 +139,6 @@ export function createGitMethods(ctx: BridgeContext): MethodGroup {
 
 export const GIT_METHODS = [
   'getGitStatus', 'getGitLog', 'getGitDiff', 'getGitDiffStats', 'gitCommit', 'gitPush', 'gitListBranches', 'gitCheckout',
-  'gitCreateBranch', 'gitWorktreeCreate', 'gitWorktreeRemove', 'gitListBaseBranches', 'getWorktreeSetup', 'setWorktreeSetup', 'gitFileContents', 'gitFetchPr', 'gitPrFileDiff'
+  'gitCreateBranch', 'gitWorktreeCreate', 'gitWorktreeRemove', 'gitListBaseBranches', 'getWorktreeSetup', 'setWorktreeSetup', 'gitFileContents', 'gitFetchPr', 'gitPrFileDiff',
+  'getPrStatus', 'getPrRepo', 'getPrRange', 'prPush', 'prCreate', 'prMerge', 'getPrCheckLog'
 ] as const
